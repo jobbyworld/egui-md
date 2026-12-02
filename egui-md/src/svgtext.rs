@@ -105,17 +105,21 @@ impl ImageLoader for TextSvgLoader {
     }
 }
 
-/// Installe (une fois par contexte) le chargeur SVG avec texte, avant ceux d'`egui_extras`.
+/// Installe le chargeur SVG avec texte en dernier de la liste : egui essaie les chargeurs
+/// les plus récents d'abord. Appelé à chaque frame (peu coûteux) pour rester en queue même si
+/// l'hôte installe d'autres chargeurs plus tard.
 pub fn install(ctx: &egui::Context) {
-    let id = egui::Id::new("egui_md_svg_text_loader");
-    if ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
-        return;
+    let loaders = ctx.loaders();
+    let mut list = loaders.image.lock();
+    let id = egui::generate_loader_id!(TextSvgLoader);
+    match list.iter().position(|l| l.id() == id) {
+        Some(i) if i + 1 == list.len() => {}
+        Some(i) => {
+            let l = list.remove(i);
+            list.push(l);
+        }
+        None => list.push(Arc::new(TextSvgLoader::new(true))),
     }
-    ctx.data_mut(|d| d.insert_temp(id, true));
-    ctx.loaders()
-        .image
-        .lock()
-        .insert(0, Arc::new(TextSvgLoader::new(true)));
 }
 
 #[cfg(test)]
@@ -123,6 +127,30 @@ mod tests {
     use super::*;
 
     /// Sans polices système (comme en WASM), le texte doit tout de même être dessiné.
+    #[test]
+    fn full_path_through_context() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let logo = include_str!("../../demo-web/logo.svg");
+        ctx.include_bytes("bytes://t-logo.svg", logo.as_bytes().to_vec());
+        let r = ctx.try_load_image(
+            "bytes://t-logo.svg",
+            SizeHint::Size { width: 240, height: 90, maintain_aspect_ratio: true },
+        );
+        let Ok(ImagePoll::Ready { image }) = r else { panic!("pas prêt") };
+        let white = image.pixels().iter().filter(|p| p.r() > 200 && p.g() > 200).count();
+        assert!(white > 100, "texte absent : {white}");
+    }
+
+    #[test]
+    fn logo_text_generic_family() {
+        let l = TextSvgLoader::new(false);
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><text x="120" y="55" font-size="30" text-anchor="middle" fill="white" font-family="sans-serif">egui-md</text></svg>"#;
+        let img = egui_extras::image::load_svg_bytes_with_size(svg, SizeHint::default(), &l.options)
+            .unwrap();
+        assert!(img.pixels().iter().any(|p| p.a() > 0), "aucun texte (sans-serif)");
+    }
+
     #[test]
     fn text_renders_with_embedded_font_only() {
         let l = TextSvgLoader::new(false);
