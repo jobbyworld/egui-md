@@ -14,6 +14,8 @@ mod code;
 mod media;
 mod props;
 mod search;
+#[cfg(feature = "svg-text")]
+mod svgtext;
 mod table;
 mod text;
 mod theme;
@@ -636,6 +638,8 @@ impl MarkdownEditor {
     /// Rendu statique pour l'export (PDF…) : lecture seule, sans virtualisation, à la largeur
     /// de `ui`. Renvoie la position (relative au début de `ui`) des titres et des liens.
     pub fn show_static(&mut self, ui: &mut egui::Ui) -> StaticLayout {
+        #[cfg(feature = "svg-text")]
+        svgtext::install(ui.ctx());
         let was_ro = self.st.read_only;
         self.st.read_only = true;
         self.st.export = true;
@@ -709,6 +713,8 @@ impl MarkdownEditor {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Output {
+        #[cfg(feature = "svg-text")]
+        svgtext::install(ui.ctx());
         let ctx = ui.ctx().clone();
         let mut out = Output::default();
         out.changed = std::mem::take(&mut self.source_changed);
