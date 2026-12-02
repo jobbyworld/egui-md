@@ -1,0 +1,11 @@
+[package]
+name = "md-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[dev-dependencies]
+proptest = "1.12.0"

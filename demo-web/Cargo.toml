@@ -1,0 +1,16 @@
+[package]
+name = "egui-md-demo-web"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Démo web (WASM) et native d'egui-md"
+
+[dependencies]
+egui-md = { path = "../egui-md" }
+eframe = "0.38"
+egui_extras = { version = "0.38", default-features = false, features = ["image", "svg"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement"] }
