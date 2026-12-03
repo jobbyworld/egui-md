@@ -19,8 +19,33 @@ pub struct LinkTip {
     fresh: bool,
 }
 
-/// Le pointeur est sur un lien (à appeler à chaque frame où c'est le cas)
-pub fn hover(st: &mut State, rect: Rect, target: String, is_url: bool) {
+impl LinkTip {
+    /// Le pointeur est sur le lien, sur son tooltip ou sur le passage de l'un à l'autre (pas dans le rectangle
+    /// qui englobe les deux : un autre lien à côté du premier n'en fait pas partie)
+    fn holds(&self, p: Pos2) -> bool {
+        if self.rect.expand(3.0).contains(p) {
+            return true;
+        }
+        let Some(tip) = self.tip else { return false };
+        if tip.expand(3.0).contains(p) {
+            return true;
+        }
+        let (x0, x1) = (self.rect.min.x.min(tip.min.x), self.rect.max.x.max(tip.max.x));
+        let (y0, y1) = (self.rect.max.y.min(tip.min.y), self.rect.max.y.max(tip.min.y));
+        Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)).expand(3.0).contains(p)
+    }
+}
+
+/// Le pointeur est sur un lien (à appeler à chaque frame où c'est le cas). Tant qu'il tient le tooltip d'un autre
+/// lien (il le traverse pour atteindre le bouton, et le tooltip recouvre souvent la ligne suivante) ce lien-là
+/// reste celui du tooltip.
+pub fn hover(st: &mut State, pointer: Pos2, rect: Rect, target: String, is_url: bool) {
+    if let Some(current) = st.link_tip.as_mut() {
+        if (current.target != target || current.rect != rect) && current.holds(pointer) {
+            current.fresh = true;
+            return;
+        }
+    }
     let tip = st
         .link_tip
         .as_ref()
@@ -42,8 +67,7 @@ fn label(target: &str, is_url: bool) -> &'static str {
 pub fn show(ctx: &Context, layer: LayerId, st: &mut State) {
     let Some(mut tip) = st.link_tip.take() else { return };
     let pointer: Option<Pos2> = ctx.input(|i| i.pointer.hover_pos());
-    let hull = tip.tip.map_or(tip.rect, |t| tip.rect.union(t)).expand(3.0);
-    if !tip.fresh && !pointer.is_some_and(|p| hull.contains(p)) {
+    if !tip.fresh && !pointer.is_some_and(|p| tip.holds(p)) {
         return;
     }
     tip.fresh = false;

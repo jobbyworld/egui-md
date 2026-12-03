@@ -247,3 +247,100 @@ fn hovering_a_link_offers_a_button() {
         assert_eq!(got.borrow().as_slice(), [expected.to_owned()], "{label}");
     }
 }
+
+/// Le pointeur qui descend du lien vers le tooltip ne le ferme pas
+#[test]
+fn the_link_tooltip_stays_while_the_pointer_reaches_it() {
+    use egui_kittest::kittest::Queryable;
+    let md = "Un [lien](https://egui.rs) ici.\n\n| Type | Lien |\n|---|---|\n| mail | [écrire](mailto:a@b.c) |\n";
+    let mut ed = MarkdownEditor::new(md);
+    ed.set_read_only(true);
+    let mut h = Harness::builder().with_size(Vec2::new(500.0, 260.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            ed.show_flow(ui);
+        },
+        ed,
+    );
+    h.run();
+    h.hover_at(egui::pos2(30.0, 14.0));
+    h.run();
+    h.run();
+    let target = h.get_by_label("Ouvrir le lien").rect().center();
+    println!("button at {target:?}");
+    // le pointeur descend vers le bouton par petits pas
+    let start = egui::pos2(30.0, 14.0);
+    for n in 1..=10 {
+        let p = start + (target - start) * (n as f32 / 10.0);
+        h.hover_at(p);
+        h.run();
+        assert!(h.query_by_label("Ouvrir le lien").is_some(), "le tooltip a disparu en {p:?}");
+    }
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Ouvrir le lien").is_some(), "le tooltip a disparu sur le bouton");
+}
+
+/// Idem dans l'éditeur
+#[test]
+fn the_link_tooltip_stays_in_the_editor() {
+    use egui_kittest::kittest::Queryable;
+    let md = "Un [lien](https://egui.rs) ici.\n\n| Type | Lien |\n|---|---|\n| mail | [écrire](mailto:a@b.c) |\n";
+    let mut ed = MarkdownEditor::new(md);
+        let mut h = Harness::builder().with_size(Vec2::new(500.0, 260.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            ed.show(ui);
+        },
+        ed,
+    );
+    h.run();
+    h.hover_at(egui::pos2(30.0, 14.0));
+    h.run();
+    h.run();
+    let target = h.get_by_label("Ouvrir le lien").rect().center();
+    println!("button at {target:?}");
+    // le pointeur descend vers le bouton par petits pas
+    let start = egui::pos2(30.0, 14.0);
+    for n in 1..=10 {
+        let p = start + (target - start) * (n as f32 / 10.0);
+        h.hover_at(p);
+        h.run();
+        assert!(h.query_by_label("Ouvrir le lien").is_some(), "le tooltip a disparu en {p:?}");
+    }
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Ouvrir le lien").is_some(), "le tooltip a disparu sur le bouton");
+}
+
+/// Le tooltip recouvre la ligne suivante, qui a aussi un lien : y passer pour atteindre le bouton ne change pas de lien
+#[test]
+fn the_link_tooltip_does_not_jump_to_the_link_below() {
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let md = "| Type | Lien |\n|---|---|\n| web | [egui](https://egui.rs) |\n| mail | [écrire](mailto:a@b.c) |\n| wiki | [[Accueil]] |\n";
+    let mut ed = MarkdownEditor::new(md);
+    ed.set_read_only(true);
+    let got: Rc<RefCell<Vec<String>>> = Rc::default();
+    let sink = got.clone();
+    let mut h = Harness::builder().with_size(Vec2::new(500.0, 260.0)).allow_missing_glyphs().build_ui_state(
+        move |ui, ed: &mut MarkdownEditor| {
+            let out = ed.show_flow(ui);
+            sink.borrow_mut().extend(out.link_clicked);
+        },
+        ed,
+    );
+    h.run();
+    let start = egui::pos2(145.0, 40.0); // « egui », première ligne
+    h.hover_at(start);
+    h.run();
+    h.run();
+    let button = h.get_by_label("Ouvrir le lien").rect().center();
+    for n in 1..=10 {
+        h.hover_at(start + (button - start) * (n as f32 / 10.0));
+        h.run();
+    }
+    h.run();
+    h.get_by_label("Ouvrir le lien").click();
+    h.run();
+    assert_eq!(got.borrow().as_slice(), ["https://egui.rs".to_owned()]);
+}

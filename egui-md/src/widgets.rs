@@ -393,7 +393,7 @@ pub fn show_text(
             let r0 = out.galley.pos_from_cursor(CCursor::new(a));
             let r1 = out.galley.pos_from_cursor(CCursor::new(e));
             let rect = Rect::from_min_max(gpos + r0.min.to_vec2(), gpos + r1.max.to_vec2());
-            crate::link_tip::hover(st, rect, target.clone(), is_url);
+            crate::link_tip::hover(st, pp, rect, target.clone(), is_url);
             if follows {
                 over_link = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

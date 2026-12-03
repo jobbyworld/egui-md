@@ -413,7 +413,7 @@ pub fn show_table(
                                     out.galley_pos + r0.min.to_vec2(),
                                     out.galley_pos + r1.max.to_vec2(),
                                 );
-                                crate::link_tip::hover(st, rect, target.clone(), is_url);
+                                crate::link_tip::hover(st, pp, rect, target.clone(), is_url);
                                 if follows {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     if ui.input(|i| i.pointer.primary_clicked()) {
