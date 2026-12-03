@@ -1234,3 +1234,22 @@ pub fn handle_move_keys(ctx: &Context, id: Id, buf: &mut String) -> bool {
     }
     false
 }
+
+
+/// Le pointeur `p` est-il sur le lien dont le texte va du caractère `a` à `e` ? L'index du caractère sous le pointeur ne
+/// suffit pas : à droite de la fin d'une ligne il vaut la fin du texte, qui est aussi la fin d'un lien en bout de ligne.
+/// Sur une seule ligne on compare avec le rectangle du lien ; sur plusieurs lignes on exclut la fin.
+pub fn link_hit(galley: &egui::Galley, galley_pos: egui::Pos2, a: usize, e: usize, c: usize, p: egui::Pos2) -> bool {
+    use egui::text::CCursor;
+    if c < a || c > e {
+        return false;
+    }
+    let r0 = galley.pos_from_cursor(CCursor::new(a));
+    let r1 = galley.pos_from_cursor(CCursor::new(e));
+    if (r0.min.y - r1.min.y).abs() < 1.0 {
+        let rect = egui::Rect::from_min_max(galley_pos + r0.min.to_vec2(), galley_pos + r1.max.to_vec2());
+        rect.expand2(egui::vec2(0.0, 1.0)).contains(p)
+    } else {
+        c < e
+    }
+}

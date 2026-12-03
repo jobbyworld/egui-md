@@ -373,12 +373,12 @@ pub fn show_text(
         let c = out.galley.cursor_from_pos(pp - gpos).index.0;
         let url = text::links(&buf)
             .into_iter()
-            .find(|(a, e, _)| c >= *a && c <= *e)
+            .find(|(a, e, _)| text::link_hit(&out.galley, gpos, *a, *e, c, pp))
             .map(|(a, e, u)| (true, u, (a, e)));
         let wiki = || {
             text::wikilinks(&buf)
                 .into_iter()
-                .find(|w| c >= w.start && c <= w.end)
+                .find(|w| text::link_hit(&out.galley, gpos, w.start, w.end, c, pp))
                 .map(|wl| {
                     (
                         false,

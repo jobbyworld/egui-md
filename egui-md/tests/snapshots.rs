@@ -243,3 +243,48 @@ fn a_plain_click_follows_a_link_in_the_editor_unless_the_caret_is_in_it() {
     click(&mut h, egui::pos2(60.0, 14.0));
     assert!(got.borrow().is_empty(), "le lien a été suivi alors que le curseur était dedans : {:?}", got.borrow());
 }
+
+/// Seul le lien est cliquable, pas le reste de la cellule ni de la ligne : à droite d'un lien en bout de texte,
+/// l'index du curseur vaut la fin du lien
+#[test]
+fn only_the_link_is_clickable_not_the_rest_of_the_cell() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let md = "Voir [[Accueil]]\n\n| Type | Lien |\n|---|---|\n| wiki | [[Accueil]] |\n| web | [egui](https://egui.rs) |\n";
+    for read_only in [false, true] {
+        let mut ed = MarkdownEditor::new(md);
+        ed.set_read_only(read_only);
+        ed.set_plain_link_click(true);
+        let got: Rc<RefCell<Vec<String>>> = Rc::default();
+        let sink = got.clone();
+        let mut h = Harness::builder().with_size(Vec2::new(600.0, 220.0)).allow_missing_glyphs().build_ui_state(
+            move |ui, ed: &mut MarkdownEditor| {
+                let out = ed.show(ui);
+                sink.borrow_mut().extend(out.link_clicked);
+                sink.borrow_mut().extend(out.wikilink_clicked.map(|w| format!("wiki:{w}")));
+            },
+            ed,
+        );
+        h.run();
+        let click = |h: &mut Harness<'_, MarkdownEditor>, x: f32, y: f32| {
+            let at = egui::pos2(x, y);
+            h.hover_at(at);
+            h.run();
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            h.run();
+            h.run();
+        };
+        // loin à droite du lien : la cellule (y ≈ 72 et 96) et la ligne du paragraphe (y ≈ 14)
+        for y in [14.0, 72.0, 96.0] {
+            click(&mut h, 500.0, y);
+        }
+        assert!(got.borrow().is_empty(), "read_only={read_only}: le vide à droite d'un lien a été suivi : {:?}", got.borrow());
+        // sur les liens : suivis
+        click(&mut h, 175.0, 72.0);
+        click(&mut h, 175.0, 96.0);
+        click(&mut h, 40.0, 14.0);
+        let g = got.borrow().clone();
+        assert!(g.iter().filter(|x| x.as_str() == "wiki:Accueil").count() == 2 && g.iter().any(|x| x == "https://egui.rs"), "read_only={read_only}: {g:?}");
+    }
+}

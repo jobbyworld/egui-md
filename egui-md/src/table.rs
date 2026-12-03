@@ -392,12 +392,12 @@ pub fn show_table(
                             let ci = out.galley.cursor_from_pos(pp - out.galley_pos).index.0;
                             let url = crate::text::links(&txt)
                                 .into_iter()
-                                .find(|(a, e, _)| ci >= *a && ci <= *e)
+                                .find(|(a, e, _)| crate::text::link_hit(&out.galley, out.galley_pos, *a, *e, ci, pp))
                                 .map(|(a, e, u)| (true, u, (a, e)));
                             let wiki = || {
                                 crate::text::wikilinks(&txt)
                                     .into_iter()
-                                    .find(|w| ci >= w.start && ci <= w.end)
+                                    .find(|w| crate::text::link_hit(&out.galley, out.galley_pos, w.start, w.end, ci, pp))
                                     .map(|wl| {
                                         (
                                             false,
