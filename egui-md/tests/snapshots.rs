@@ -114,3 +114,31 @@ fn flow_viewer_options() {
     );
     h.run();
 }
+
+/// Hauteur d'un tableau lu en flux, à 300 px de large
+fn table_height(md: &str) -> f32 {
+    let mut ed = MarkdownEditor::new(md);
+    ed.set_read_only(true);
+    ed.set_table_overflow(Some(egui_md::Overflow::Shrink));
+    let mut h = Harness::builder().with_size(Vec2::new(300.0, 600.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            let top = ui.cursor().min.y;
+            ed.show_flow(ui);
+            let used = ui.min_rect().max.y - top;
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("table_h"), used));
+        },
+        ed,
+    );
+    h.run();
+    h.run();
+    h.ctx.data(|d| d.get_temp::<f32>(egui::Id::new("table_h"))).unwrap_or(0.0)
+}
+
+/// Une cellule qui passe à la ligne garde toute sa hauteur : la ligne suivante n'est pas dessinée par-dessus
+#[test]
+fn wrapped_table_cell_grows_its_row() {
+    let short = "| a | b |\n|---|---|\n| x | y |\n| x | y |\n";
+    let long = "| a | b |\n|---|---|\n| un texte très long qui doit passer à la ligne dans sa cellule étroite | y |\n| x | y |\n";
+    let (s, l) = (table_height(short), table_height(long));
+    assert!(l > s + 5.0, "short {s}, long {l}");
+}

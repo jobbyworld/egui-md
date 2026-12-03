@@ -366,9 +366,11 @@ pub fn show_table(
                             _ => egui::Align::LEFT,
                         });
                         let wc = widths[c];
+                        // `scope` takes the room the cell uses: an `allocate_ui` of a fixed height reserved a box first and
+                        // added the content after it, so a wrapped cell made its row too tall and the text sat low
                         let out = ui
-                            .allocate_ui(egui::vec2(wc, th.base * 1.5), |ui| {
-                                ui.set_min_width(wc);
+                            .scope_builder(egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                                ui.set_min_size(egui::vec2(wc, th.base * 1.5));
                                 te.desired_width(wc).show(ui)
                             })
                             .inner;
