@@ -353,11 +353,13 @@ pub fn show_table(
                         let mut layouter = |ui: &Ui, s: &dyn egui::TextBuffer, w: f32| {
                             crate::text::layout(ui, s.as_str(), w, cur.then_some(0), &hth, false)
                         };
+                        // survolée sur un lien, la cellule est inerte : le clic suit le lien au lieu de placer le curseur
+                        let hover_key = cell_id(b.id, r, c).value();
                         let mut te = TextEdit::singleline(cell)
                             .layouter(&mut layouter)
                             .id(cell_id(b.id, r, c))
                             .desired_width(widths[c])
-                            .interactive(!ro)
+                            .interactive(!ro && !st.link_hover.contains(&hover_key))
                             .frame(egui::Frame::NONE)
                             .font(FontId::proportional(th.base));
                         te = te.horizontal_align(match orig.align[c] {
@@ -380,9 +382,10 @@ pub fn show_table(
                             format!("Cellule, ligne {}, colonne {}", r, c + 1)
                         };
                         crate::a11y::label(ui.ctx(), out.response.id, &what);
-                        // survol d'un lien : tooltip ; Cmd/Ctrl+clic (ou clic simple en lecture seule) : le suit
+                        // survol d'un lien : un clic le suit (éditeur), Cmd/Ctrl+clic aussi, et le clic simple en lecture seule avec `plain_link_click`
                         let cmd = ui.input(|i| i.modifiers.command || i.modifiers.mac_cmd || i.modifiers.ctrl);
-                        let follows = cmd || (ro && st.plain_link_click);
+                        let follows = cmd || !ro || st.plain_link_click;
+                        let mut over_link = false;
                         let pointer = ui.input(|i| i.pointer.hover_pos());
                         if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
                             let txt = t.cell_mut(r, c).clone();
@@ -407,14 +410,12 @@ pub fn show_table(
                                     })
                             };
                             if let Some((is_url, target, (a, e))) = url.or_else(wiki) {
-                                let r0 = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
-                                let r1 = out.galley.pos_from_cursor(egui::text::CCursor::new(e));
-                                let rect = egui::Rect::from_min_max(
-                                    out.galley_pos + r0.min.to_vec2(),
-                                    out.galley_pos + r1.max.to_vec2(),
-                                );
-                                crate::link_tip::hover(st, pp, rect, target.clone(), is_url);
-                                if follows {
+                                // le curseur est dans ce lien (son source est affiché) : un clic place le curseur
+                                let caret_in = !ro
+                                    && out.response.has_focus()
+                                    && out.cursor_range.is_some_and(|r| r.primary.index.0 >= a && r.primary.index.0 <= e);
+                                if follows && !(caret_in && !cmd) {
+                                    over_link = true;
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     if ui.input(|i| i.pointer.primary_clicked()) {
                                         if is_url {
@@ -425,6 +426,11 @@ pub fn show_table(
                                     }
                                 }
                             }
+                        }
+                        if over_link {
+                            st.link_hover.insert(hover_key);
+                        } else {
+                            st.link_hover.remove(&hover_key);
                         }
                         let len = t.cell_mut(r, c).chars().count();
                         crate::widgets::paint_matches(

@@ -363,10 +363,11 @@ pub fn show_text(
         };
         buf.replace_range(bo + 1..bo + 2, c);
     }
-    // survol d'un lien : tooltip (cible et bouton) ; avec Cmd/Ctrl (ou en lecture seule avec `plain_link_click`) le
-    // curseur devient une main et le clic le suit
+    // survol d'un lien : le curseur devient une main et un clic le suit, dans l'éditeur (le texte est alors inerte, le
+    // curseur entre dans le lien par le clavier et le lien montre son source) comme avec Cmd/Ctrl ou, en lecture seule,
+    // avec `plain_link_click`
     let cmd = ui.input(|i| i.modifiers.command || i.modifiers.mac_cmd || i.modifiers.ctrl);
-    let follows = cmd || (ro && st.plain_link_click);
+    let follows = cmd || !ro || st.plain_link_click;
     let mut over_link = false;
     if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
         let c = out.galley.cursor_from_pos(pp - gpos).index.0;
@@ -390,11 +391,11 @@ pub fn show_text(
                 })
         };
         if let Some((is_url, target, (a, e))) = url.or_else(wiki) {
-            let r0 = out.galley.pos_from_cursor(CCursor::new(a));
-            let r1 = out.galley.pos_from_cursor(CCursor::new(e));
-            let rect = Rect::from_min_max(gpos + r0.min.to_vec2(), gpos + r1.max.to_vec2());
-            crate::link_tip::hover(st, pp, rect, target.clone(), is_url);
-            if follows {
+            // le curseur est dans ce lien (son source est affiché) : un clic place le curseur, il ne suit pas le lien
+            let caret_in = !ro
+                && out.response.has_focus()
+                && out.cursor_range.is_some_and(|r| r.primary.index.0 >= a && r.primary.index.0 <= e);
+            if follows && !(caret_in && !cmd) {
                 over_link = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 if click || ui.input(|i| i.pointer.primary_clicked()) {

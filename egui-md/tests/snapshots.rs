@@ -167,7 +167,7 @@ fn links_in_table_cells_editable() {
     h.snapshot("links_in_table_cells_editable");
 }
 
-/// Un Cmd+clic sur un lien d'une cellule (éditeur) ou un clic simple (lecture seule) le suit
+/// Un clic simple sur un lien d'une cellule le suit, dans l'éditeur comme en lecture seule
 #[test]
 fn clicking_a_link_in_a_table_cell() {
     use std::cell::RefCell;
@@ -193,14 +193,8 @@ fn clicking_a_link_in_a_table_cell() {
             let at = egui::pos2(x, y);
             h.hover_at(at);
             h.run();
-            if read_only {
-                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
-                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
-            } else {
-                let m = egui::Modifiers::COMMAND;
-                h.event_modifiers(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: m }, m);
-                h.event_modifiers(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: m }, m);
-            }
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
             h.run();
             h.run();
         }
@@ -210,137 +204,42 @@ fn clicking_a_link_in_a_table_cell() {
     }
 }
 
-/// Au survol d'un lien (paragraphe ou cellule) un tooltip propose « Ouvrir le lien » ; le bouton suit le lien
+/// Dans l'éditeur un clic simple suit un lien de paragraphe ; si le curseur est déjà dedans (son source est affiché) le
+/// clic place le curseur et ne suit rien
 #[test]
-fn hovering_a_link_offers_a_button() {
-    use egui_kittest::kittest::Queryable;
+fn a_plain_click_follows_a_link_in_the_editor_unless_the_caret_is_in_it() {
     use std::cell::RefCell;
     use std::rc::Rc;
-    let md = "Un [lien](https://egui.rs) ici.\n\n| Type | Lien |\n|---|---|\n| mail | [écrire](mailto:a@b.c) |\n| wiki | [[Accueil]] |\n";
-    for (at, label, expected) in [
-        (egui::pos2(30.0, 14.0), "Ouvrir le lien", "https://egui.rs"),
-        (egui::pos2(140.0, 76.0), "Écrire un mail", "mailto:a@b.c"),
-        (egui::pos2(140.0, 100.0), "Ouvrir le lien", "wiki:Accueil"),
-    ] {
-        let mut ed = MarkdownEditor::new(md);
-        ed.set_read_only(true);
-        let got: Rc<RefCell<Vec<String>>> = Rc::default();
-        let sink = got.clone();
-        let mut h = Harness::builder().with_size(Vec2::new(500.0, 260.0)).allow_missing_glyphs().build_ui_state(
-            move |ui, ed: &mut MarkdownEditor| {
-                let out = ed.show_flow(ui);
-                sink.borrow_mut().extend(out.link_clicked);
-                sink.borrow_mut().extend(out.wikilink_clicked.map(|w| format!("wiki:{w}")));
-            },
-            ed,
-        );
-        h.run();
-        h.hover_at(at);
-        h.run();
-        h.run();
-        if expected == "https://egui.rs" {
-            h.snapshot("link_tooltip");
-        }
-        h.get_by_label(label).click();
-        h.run();
-        h.run();
-        assert_eq!(got.borrow().as_slice(), [expected.to_owned()], "{label}");
-    }
-}
-
-/// Le pointeur qui descend du lien vers le tooltip ne le ferme pas
-#[test]
-fn the_link_tooltip_stays_while_the_pointer_reaches_it() {
-    use egui_kittest::kittest::Queryable;
-    let md = "Un [lien](https://egui.rs) ici.\n\n| Type | Lien |\n|---|---|\n| mail | [écrire](mailto:a@b.c) |\n";
-    let mut ed = MarkdownEditor::new(md);
-    ed.set_read_only(true);
-    let mut h = Harness::builder().with_size(Vec2::new(500.0, 260.0)).allow_missing_glyphs().build_ui_state(
-        |ui, ed: &mut MarkdownEditor| {
-            ed.show_flow(ui);
-        },
-        ed,
-    );
-    h.run();
-    h.hover_at(egui::pos2(30.0, 14.0));
-    h.run();
-    h.run();
-    let target = h.get_by_label("Ouvrir le lien").rect().center();
-    println!("button at {target:?}");
-    // le pointeur descend vers le bouton par petits pas
-    let start = egui::pos2(30.0, 14.0);
-    for n in 1..=10 {
-        let p = start + (target - start) * (n as f32 / 10.0);
-        h.hover_at(p);
-        h.run();
-        assert!(h.query_by_label("Ouvrir le lien").is_some(), "le tooltip a disparu en {p:?}");
-    }
-    h.run();
-    h.run();
-    assert!(h.query_by_label("Ouvrir le lien").is_some(), "le tooltip a disparu sur le bouton");
-}
-
-/// Idem dans l'éditeur
-#[test]
-fn the_link_tooltip_stays_in_the_editor() {
-    use egui_kittest::kittest::Queryable;
-    let md = "Un [lien](https://egui.rs) ici.\n\n| Type | Lien |\n|---|---|\n| mail | [écrire](mailto:a@b.c) |\n";
-    let mut ed = MarkdownEditor::new(md);
-        let mut h = Harness::builder().with_size(Vec2::new(500.0, 260.0)).allow_missing_glyphs().build_ui_state(
-        |ui, ed: &mut MarkdownEditor| {
-            ed.show(ui);
-        },
-        ed,
-    );
-    h.run();
-    h.hover_at(egui::pos2(30.0, 14.0));
-    h.run();
-    h.run();
-    let target = h.get_by_label("Ouvrir le lien").rect().center();
-    println!("button at {target:?}");
-    // le pointeur descend vers le bouton par petits pas
-    let start = egui::pos2(30.0, 14.0);
-    for n in 1..=10 {
-        let p = start + (target - start) * (n as f32 / 10.0);
-        h.hover_at(p);
-        h.run();
-        assert!(h.query_by_label("Ouvrir le lien").is_some(), "le tooltip a disparu en {p:?}");
-    }
-    h.run();
-    h.run();
-    assert!(h.query_by_label("Ouvrir le lien").is_some(), "le tooltip a disparu sur le bouton");
-}
-
-/// Le tooltip recouvre la ligne suivante, qui a aussi un lien : y passer pour atteindre le bouton ne change pas de lien
-#[test]
-fn the_link_tooltip_does_not_jump_to_the_link_below() {
-    use egui_kittest::kittest::Queryable;
-    use std::cell::RefCell;
-    use std::rc::Rc;
-    let md = "| Type | Lien |\n|---|---|\n| web | [egui](https://egui.rs) |\n| mail | [écrire](mailto:a@b.c) |\n| wiki | [[Accueil]] |\n";
-    let mut ed = MarkdownEditor::new(md);
-    ed.set_read_only(true);
+    let md = "Un [lien](https://egui.rs) ici.\n\nFin.\n";
+    let ed = MarkdownEditor::new(md);
     let got: Rc<RefCell<Vec<String>>> = Rc::default();
     let sink = got.clone();
-    let mut h = Harness::builder().with_size(Vec2::new(500.0, 260.0)).allow_missing_glyphs().build_ui_state(
+    let mut h = Harness::builder().with_size(Vec2::new(500.0, 200.0)).allow_missing_glyphs().build_ui_state(
         move |ui, ed: &mut MarkdownEditor| {
-            let out = ed.show_flow(ui);
+            let out = ed.show(ui);
             sink.borrow_mut().extend(out.link_clicked);
         },
         ed,
     );
     h.run();
-    let start = egui::pos2(145.0, 40.0); // « egui », première ligne
-    h.hover_at(start);
-    h.run();
-    h.run();
-    let button = h.get_by_label("Ouvrir le lien").rect().center();
-    for n in 1..=10 {
-        h.hover_at(start + (button - start) * (n as f32 / 10.0));
+    let click = |h: &mut Harness<'_, MarkdownEditor>, at: egui::Pos2| {
+        h.hover_at(at);
         h.run();
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run();
+        h.run();
+    };
+    // sur « lien » (rendu : x ≈ 30) : le lien est suivi
+    click(&mut h, egui::pos2(30.0, 14.0));
+    assert_eq!(got.borrow().as_slice(), ["https://egui.rs".to_owned()]);
+    got.borrow_mut().clear();
+    // le curseur entre dans le lien par le clavier : le source s'affiche, un clic dessus ne le suit plus
+    click(&mut h, egui::pos2(10.0, 14.0)); // sur « Un » : le bloc prend le focus
+    for _ in 0..6 {
+        h.key_press(egui::Key::ArrowRight);
     }
     h.run();
-    h.get_by_label("Ouvrir le lien").click();
-    h.run();
-    assert_eq!(got.borrow().as_slice(), ["https://egui.rs".to_owned()]);
+    click(&mut h, egui::pos2(60.0, 14.0));
+    assert!(got.borrow().is_empty(), "le lien a été suivi alors que le curseur était dedans : {:?}", got.borrow());
 }

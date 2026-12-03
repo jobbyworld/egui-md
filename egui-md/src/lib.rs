@@ -11,7 +11,6 @@
 mod a11y;
 mod blocks;
 mod code;
-mod link_tip;
 mod media;
 mod props;
 mod search;
@@ -146,14 +145,12 @@ pub(crate) struct State {
     pub fm_raw: std::collections::HashSet<u64>,
     pub fm_error: Option<String>,
     pub wiki: Option<Rc<dyn WikiHost>>,
-    /// wikilink ouvert par Cmd/Ctrl+clic (`cible#section`)
+    /// wikilink suivi par un clic (`cible#section`)
     pub wikilink_clicked: Option<String>,
     /// entrée sélectionnée dans la liste d'autocomplétion `[[`
     pub wiki_sel: usize,
     /// blocs dont un lien est survolé avec Cmd (rendus inertes pour que le clic n'édite pas)
     pub link_hover: std::collections::HashSet<u64>,
-    /// le lien sous le pointeur et son tooltip (cible et bouton « Ouvrir le lien »)
-    pub link_tip: Option<link_tip::LinkTip>,
     /// titres du document : (indice de bloc de premier niveau, niveau, texte) — pour les blocs `[TOC]`
     pub outline: Vec<(usize, u8, String)>,
     /// action demandée par la barre de format : (bloc, opération)
@@ -268,9 +265,9 @@ pub type IncludeResolver = Arc<dyn Fn(&str) -> Option<String>>;
 pub struct Output {
     /// le document a changé pendant cette frame
     pub changed: bool,
-    /// lien ouvert par Cmd/Ctrl+clic
+    /// lien suivi par un clic
     pub link_clicked: Option<String>,
-    /// wikilink ouvert par Cmd/Ctrl+clic : `cible` ou `cible#section`
+    /// wikilink suivi par un clic : `cible` ou `cible#section`
     pub wikilink_clicked: Option<String>,
 }
 
@@ -409,7 +406,8 @@ impl MarkdownEditor {
         self.st.mermaid_theme = theme.map(str::to_string);
     }
 
-    /// En lecture seule, un clic simple suit un lien (sinon Cmd/Ctrl+clic, comme dans l'édition).
+    /// En lecture seule, un clic simple suit un lien (sinon Cmd/Ctrl+clic). Dans l'éditeur un clic simple suit toujours un lien,
+    /// et le lien montre son source quand le curseur y est.
     pub fn set_plain_link_click(&mut self, on: bool) {
         self.st.plain_link_click = on;
     }
@@ -793,7 +791,6 @@ impl MarkdownEditor {
             wiki.map(|w| Rc::new(move |t: &str| w.exists(t)) as Rc<dyn Fn(&str) -> Option<bool>>),
         );
         self.render_blocks(ui, false);
-        link_tip::show(ui.ctx(), ui.layer_id(), &mut self.st);
         self.st.read_only = was_ro;
         Output {
             changed: false,
@@ -829,7 +826,6 @@ impl MarkdownEditor {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| self.render_blocks(ui, true));
-        link_tip::show(&ctx, ui.layer_id(), &mut self.st);
 
         out.link_clicked = self.st.link_clicked.take();
         out.wikilink_clicked = self.st.wikilink_clicked.take();

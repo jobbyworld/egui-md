@@ -15,8 +15,8 @@ editor.set_document_path("/docs/cours/index.md"); // chemins relatifs, formats √
 // dans la boucle egui (l'h√¥te appelle egui_extras::install_image_loaders pour les images) :
 let out = editor.show(ui);
 if out.changed { std::fs::write(path, editor.to_markdown())?; }
-if let Some(url) = out.link_clicked { /* Cmd+clic sur un lien */ }
-if let Some(note) = out.wikilink_clicked { /* Cmd+clic sur [[note#section]] */ }
+if let Some(url) = out.link_clicked { /* clic sur un lien */ }
+if let Some(note) = out.wikilink_clicked { /* clic sur [[note#section]] */ }
 ```
 
 Exemple complet : `cargo run -p egui-md --example demo [fichier.md]`.
