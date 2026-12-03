@@ -344,15 +344,22 @@ pub fn show_table(
                 for r in 0..nr {
                     for c in 0..nc {
                         let cell = t.cell_mut(r, c);
+                        let cur = focused == Some((r, c));
+                        let hth = if r == 0 {
+                            Theme { text: strong, ..th.clone() }
+                        } else {
+                            th.clone()
+                        };
+                        let mut layouter = |ui: &Ui, s: &dyn egui::TextBuffer, w: f32| {
+                            crate::text::layout(ui, s.as_str(), w, cur.then_some(0), &hth, false)
+                        };
                         let mut te = TextEdit::singleline(cell)
+                            .layouter(&mut layouter)
                             .id(cell_id(b.id, r, c))
                             .desired_width(widths[c])
                             .interactive(!ro)
                             .frame(egui::Frame::NONE)
                             .font(FontId::proportional(th.base));
-                        if r == 0 {
-                            te = te.text_color(strong);
-                        }
                         te = te.horizontal_align(match orig.align[c] {
                             Align::Right => egui::Align::RIGHT,
                             Align::Center => egui::Align::Center,
