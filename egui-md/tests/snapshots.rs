@@ -142,3 +142,108 @@ fn wrapped_table_cell_grows_its_row() {
     let (s, l) = (table_height(short), table_height(long));
     assert!(l > s + 5.0, "short {s}, long {l}");
 }
+
+/// Les liens d'une cellule de tableau sont dessinés comme ceux d'un paragraphe (couleur, soulignement)
+#[test]
+fn links_in_table_cells() {
+    let md = "Un [lien](https://egui.rs) dehors.\n\n| Type | Lien |\n|---|---|\n| web | [egui](https://egui.rs) |\n| wiki | [[Accueil]] et [[Fantôme\\|alias]] |\n| nu | https://example.org |\n";
+    let mut ed = MarkdownEditor::new(md);
+    ed.set_read_only(true);
+    let mut h = Harness::builder().with_size(Vec2::new(500.0, 300.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            ed.show_flow(ui);
+        },
+        ed,
+    );
+    h.run();
+    h.snapshot("links_in_table_cells");
+}
+
+#[test]
+fn links_in_table_cells_editable() {
+    let md = "| Type | Lien |\n|---|---|\n| web | [egui](https://egui.rs) |\n| wiki | [[Accueil]] |\n";
+    let mut h = harness(md, Vec2::new(500.0, 200.0));
+    h.run();
+    h.snapshot("links_in_table_cells_editable");
+}
+
+/// Un Cmd+clic sur un lien d'une cellule (éditeur) ou un clic simple (lecture seule) le suit
+#[test]
+fn clicking_a_link_in_a_table_cell() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    for read_only in [false, true] {
+        let md = "| Type | Lien |\n|---|---|\n| web | [egui](https://egui.rs) |\n| wiki | [[Accueil]] |\n";
+        let mut ed = MarkdownEditor::new(md);
+        ed.set_read_only(read_only);
+        ed.set_plain_link_click(true);
+        let got: Rc<RefCell<Vec<String>>> = Rc::default();
+        let sink = got.clone();
+        let mut h = Harness::builder().with_size(Vec2::new(500.0, 200.0)).allow_missing_glyphs().build_ui_state(
+            move |ui, ed: &mut MarkdownEditor| {
+                let out = ed.show(ui);
+                sink.borrow_mut().extend(out.link_clicked);
+                sink.borrow_mut().extend(out.wikilink_clicked.map(|w| format!("wiki:{w}")));
+            },
+            ed,
+        );
+        h.run();
+        // (130, 42) est sur « egui », (130, 66) sur « Accueil » (voir links_in_table_cells_editable.png)
+        for (x, y) in [(140.0, 42.0), (140.0, 66.0)] {
+            let at = egui::pos2(x, y);
+            h.hover_at(at);
+            h.run();
+            if read_only {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            } else {
+                let m = egui::Modifiers::COMMAND;
+                h.event_modifiers(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: m }, m);
+                h.event_modifiers(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: m }, m);
+            }
+            h.run();
+            h.run();
+        }
+        let got = got.borrow().clone();
+        println!("read_only={read_only}: {got:?}");
+        assert!(got.iter().any(|g| g == "https://egui.rs") && got.iter().any(|g| g == "wiki:Accueil"), "read_only={read_only}: {got:?}");
+    }
+}
+
+/// Au survol d'un lien (paragraphe ou cellule) un tooltip propose « Ouvrir le lien » ; le bouton suit le lien
+#[test]
+fn hovering_a_link_offers_a_button() {
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let md = "Un [lien](https://egui.rs) ici.\n\n| Type | Lien |\n|---|---|\n| mail | [écrire](mailto:a@b.c) |\n| wiki | [[Accueil]] |\n";
+    for (at, label, expected) in [
+        (egui::pos2(30.0, 14.0), "Ouvrir le lien", "https://egui.rs"),
+        (egui::pos2(140.0, 76.0), "Écrire un mail", "mailto:a@b.c"),
+        (egui::pos2(140.0, 100.0), "Ouvrir le lien", "wiki:Accueil"),
+    ] {
+        let mut ed = MarkdownEditor::new(md);
+        ed.set_read_only(true);
+        let got: Rc<RefCell<Vec<String>>> = Rc::default();
+        let sink = got.clone();
+        let mut h = Harness::builder().with_size(Vec2::new(500.0, 260.0)).allow_missing_glyphs().build_ui_state(
+            move |ui, ed: &mut MarkdownEditor| {
+                let out = ed.show_flow(ui);
+                sink.borrow_mut().extend(out.link_clicked);
+                sink.borrow_mut().extend(out.wikilink_clicked.map(|w| format!("wiki:{w}")));
+            },
+            ed,
+        );
+        h.run();
+        h.hover_at(at);
+        h.run();
+        h.run();
+        if expected == "https://egui.rs" {
+            h.snapshot("link_tooltip");
+        }
+        h.get_by_label(label).click();
+        h.run();
+        h.run();
+        assert_eq!(got.borrow().as_slice(), [expected.to_owned()], "{label}");
+    }
+}

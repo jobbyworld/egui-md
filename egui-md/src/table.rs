@@ -380,32 +380,41 @@ pub fn show_table(
                             format!("Cellule, ligne {}, colonne {}", r, c + 1)
                         };
                         crate::a11y::label(ui.ctx(), out.response.id, &what);
-                        // Cmd/Ctrl+clic (ou clic simple en lecture seule) : suit un lien ou un wikilink
+                        // survol d'un lien : tooltip ; Cmd/Ctrl+clic (ou clic simple en lecture seule) : le suit
                         let cmd = ui.input(|i| i.modifiers.command || i.modifiers.mac_cmd || i.modifiers.ctrl);
-                        if cmd || (ro && st.plain_link_click) {
-                            let pointer = ui.input(|i| i.pointer.hover_pos());
-                            if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
-                                let txt = t.cell_mut(r, c).clone();
-                                let ci = out.galley.cursor_from_pos(pp - out.galley_pos).index.0;
-                                let url = crate::text::links(&txt)
+                        let follows = cmd || (ro && st.plain_link_click);
+                        let pointer = ui.input(|i| i.pointer.hover_pos());
+                        if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
+                            let txt = t.cell_mut(r, c).clone();
+                            let ci = out.galley.cursor_from_pos(pp - out.galley_pos).index.0;
+                            let url = crate::text::links(&txt)
+                                .into_iter()
+                                .find(|(a, e, _)| ci >= *a && ci <= *e)
+                                .map(|(a, e, u)| (true, u, (a, e)));
+                            let wiki = || {
+                                crate::text::wikilinks(&txt)
                                     .into_iter()
-                                    .find(|(a, e, _)| ci >= *a && ci <= *e)
-                                    .map(|(_, _, u)| (true, u));
-                                let wiki = || {
-                                    crate::text::wikilinks(&txt)
-                                        .into_iter()
-                                        .find(|w| ci >= w.start && ci <= w.end)
-                                        .map(|wl| {
-                                            (
-                                                false,
-                                                match &wl.section {
-                                                    Some(s) => format!("{}#{s}", wl.target),
-                                                    None => wl.target.clone(),
-                                                },
-                                            )
-                                        })
-                                };
-                                if let Some((is_url, target)) = url.or_else(wiki) {
+                                    .find(|w| ci >= w.start && ci <= w.end)
+                                    .map(|wl| {
+                                        (
+                                            false,
+                                            match &wl.section {
+                                                Some(s) => format!("{}#{s}", wl.target),
+                                                None => wl.target.clone(),
+                                            },
+                                            (wl.start, wl.end),
+                                        )
+                                    })
+                            };
+                            if let Some((is_url, target, (a, e))) = url.or_else(wiki) {
+                                let r0 = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
+                                let r1 = out.galley.pos_from_cursor(egui::text::CCursor::new(e));
+                                let rect = egui::Rect::from_min_max(
+                                    out.galley_pos + r0.min.to_vec2(),
+                                    out.galley_pos + r1.max.to_vec2(),
+                                );
+                                crate::link_tip::hover(st, rect, target.clone(), is_url);
+                                if follows {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     if ui.input(|i| i.pointer.primary_clicked()) {
                                         if is_url {

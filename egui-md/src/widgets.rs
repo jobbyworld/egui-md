@@ -363,31 +363,38 @@ pub fn show_text(
         };
         buf.replace_range(bo + 1..bo + 2, c);
     }
-    // Cmd/Ctrl+survol : curseur « main » sur un lien ; Cmd/Ctrl+clic : le suit
+    // survol d'un lien : tooltip (cible et bouton) ; avec Cmd/Ctrl (ou en lecture seule avec `plain_link_click`) le
+    // curseur devient une main et le clic le suit
     let cmd = ui.input(|i| i.modifiers.command || i.modifiers.mac_cmd || i.modifiers.ctrl);
+    let follows = cmd || (ro && st.plain_link_click);
     let mut over_link = false;
-    if cmd || (ro && st.plain_link_click) {
-        if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
-            let c = out.galley.cursor_from_pos(pp - gpos).index.0;
-            let url = text::links(&buf)
+    if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
+        let c = out.galley.cursor_from_pos(pp - gpos).index.0;
+        let url = text::links(&buf)
+            .into_iter()
+            .find(|(a, e, _)| c >= *a && c <= *e)
+            .map(|(a, e, u)| (true, u, (a, e)));
+        let wiki = || {
+            text::wikilinks(&buf)
                 .into_iter()
-                .find(|(a, e, _)| c >= *a && c <= *e)
-                .map(|(_, _, u)| (true, u));
-            let wiki = || {
-                text::wikilinks(&buf)
-                    .into_iter()
-                    .find(|w| c >= w.start && c <= w.end)
-                    .map(|wl| {
-                        (
-                            false,
-                            match &wl.section {
-                                Some(s) => format!("{}#{s}", wl.target),
-                                None => wl.target.clone(),
-                            },
-                        )
-                    })
-            };
-            if let Some((is_url, target)) = url.or_else(wiki) {
+                .find(|w| c >= w.start && c <= w.end)
+                .map(|wl| {
+                    (
+                        false,
+                        match &wl.section {
+                            Some(s) => format!("{}#{s}", wl.target),
+                            None => wl.target.clone(),
+                        },
+                        (wl.start, wl.end),
+                    )
+                })
+        };
+        if let Some((is_url, target, (a, e))) = url.or_else(wiki) {
+            let r0 = out.galley.pos_from_cursor(CCursor::new(a));
+            let r1 = out.galley.pos_from_cursor(CCursor::new(e));
+            let rect = Rect::from_min_max(gpos + r0.min.to_vec2(), gpos + r1.max.to_vec2());
+            crate::link_tip::hover(st, rect, target.clone(), is_url);
+            if follows {
                 over_link = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 if click || ui.input(|i| i.pointer.primary_clicked()) {
