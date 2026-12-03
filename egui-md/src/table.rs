@@ -378,6 +378,43 @@ pub fn show_table(
                             format!("Cellule, ligne {}, colonne {}", r, c + 1)
                         };
                         crate::a11y::label(ui.ctx(), out.response.id, &what);
+                        // Cmd/Ctrl+clic (ou clic simple en lecture seule) : suit un lien ou un wikilink
+                        let cmd = ui.input(|i| i.modifiers.command || i.modifiers.mac_cmd || i.modifiers.ctrl);
+                        if cmd || (ro && st.plain_link_click) {
+                            let pointer = ui.input(|i| i.pointer.hover_pos());
+                            if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
+                                let txt = t.cell_mut(r, c).clone();
+                                let ci = out.galley.cursor_from_pos(pp - out.galley_pos).index.0;
+                                let url = crate::text::links(&txt)
+                                    .into_iter()
+                                    .find(|(a, e, _)| ci >= *a && ci <= *e)
+                                    .map(|(_, _, u)| (true, u));
+                                let wiki = || {
+                                    crate::text::wikilinks(&txt)
+                                        .into_iter()
+                                        .find(|w| ci >= w.start && ci <= w.end)
+                                        .map(|wl| {
+                                            (
+                                                false,
+                                                match &wl.section {
+                                                    Some(s) => format!("{}#{s}", wl.target),
+                                                    None => wl.target.clone(),
+                                                },
+                                            )
+                                        })
+                                };
+                                if let Some((is_url, target)) = url.or_else(wiki) {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    if ui.input(|i| i.pointer.primary_clicked()) {
+                                        if is_url {
+                                            st.link_clicked = Some(target);
+                                        } else {
+                                            st.wikilink_clicked = Some(target);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let len = t.cell_mut(r, c).chars().count();
                         crate::widgets::paint_matches(
                             ui,
