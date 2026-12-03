@@ -366,7 +366,7 @@ pub fn show_text(
     // Cmd/Ctrl+survol : curseur « main » sur un lien ; Cmd/Ctrl+clic : le suit
     let cmd = ui.input(|i| i.modifiers.command || i.modifiers.mac_cmd || i.modifiers.ctrl);
     let mut over_link = false;
-    if cmd {
+    if cmd || (ro && st.plain_link_click) {
         if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
             let c = out.galley.cursor_from_pos(pp - gpos).index.0;
             let url = text::links(&buf)

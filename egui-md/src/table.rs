@@ -309,7 +309,7 @@ pub fn show_table(
     }
 
     let avail = ui.available_width();
-    let scroll = st.overflow_scroll;
+    let scroll = st.table_scroll.unwrap_or(st.overflow_scroll);
     // largeur de chaque colonne : réparties dans la largeur (Shrink, jusqu'à 24 px) ou naturelles avec défilement (Scroll)
     let natural: Vec<f32> = (0..nc)
         .map(|c| {

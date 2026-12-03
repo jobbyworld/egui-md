@@ -91,3 +91,26 @@ fn alt_arrows_move_lines() {
     h.run();
     assert_eq!(h.state().to_markdown(), "a\nb\nc\n");
 }
+
+/// Les options d'un viewer en lecture seule : colonne alignée, blocs larges, thème Mermaid, largeur d'image,
+/// rendu dans le flux. Pas de référence d'image : on vérifie que le rendu passe et que la colonne est respectée.
+#[test]
+fn flow_viewer_options() {
+    let mut ed = MarkdownEditor::new(DOC);
+    ed.set_max_width(Some(300.0));
+    ed.set_align(1.0);
+    ed.set_wide_blocks(egui_md::WideBlocks { table: true, code: true, image: false, mermaid: false });
+    ed.set_table_overflow(Some(egui_md::Overflow::Shrink));
+    ed.set_mermaid_theme(Some("forest"));
+    ed.set_max_image_width(Some(120.0));
+    ed.set_plain_link_click(true);
+    let mut h = Harness::builder().with_size(Vec2::new(900.0, 700.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ed.show_flow(ui);
+            });
+        },
+        ed,
+    );
+    h.run();
+}

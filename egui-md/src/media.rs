@@ -128,7 +128,7 @@ pub fn show_image(
         // variables du contexte dans le chemin : `![](img/{parcours}.png)`
         let (src, _) = substitute(&src, &st.vars);
         let uri = image_uri(&src, st.base_dir.as_deref());
-        let w = ui.available_width();
+        let w = st.max_image_width.map_or(ui.available_width(), |m| m.min(ui.available_width()));
         // on interroge le loader nous-mêmes pour pouvoir dire *pourquoi* une image ne s'affiche pas
         match ui.ctx().try_load_image(&uri, egui::SizeHint::default()) {
             Err(e) => {
@@ -159,17 +159,13 @@ pub fn show_image(
 // ---------------------------------------------------------------- Mermaid
 
 #[cfg(not(feature = "mermaid"))]
-fn render_mermaid(_src: &str, _dark: bool) -> Rendered {
+fn render_mermaid(_src: &str, _theme: &str) -> Rendered {
     Rendered::Err("rendu Mermaid désactivé (feature `mermaid`)".into())
 }
 
 #[cfg(feature = "mermaid")]
-fn render_mermaid(src: &str, dark: bool) -> Rendered {
-    let theme = if dark {
-        mermaid_svg::Theme::dark()
-    } else {
-        mermaid_svg::Theme::default_theme()
-    };
+fn render_mermaid(src: &str, theme: &str) -> Rendered {
+    let theme = mermaid_svg::Theme::by_name(theme).unwrap_or_default();
     // un diagramme mal formé ne doit jamais faire tomber l'éditeur
     let src = src.to_string();
     match std::panic::catch_unwind(move || mermaid_svg::render_with(&src, &theme)) {
@@ -196,7 +192,12 @@ pub fn show_mermaid(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
     let th = cx.th;
     let ctx = ui.ctx().clone();
     let body = code::parse(&b.source).map(|p| p.body).unwrap_or_default();
-    let key = hash_of((&body, th.dark));
+    let theme_name = cx
+        .st
+        .mermaid_theme
+        .clone()
+        .unwrap_or_else(|| if th.dark { "dark" } else { "default" }.to_string());
+    let key = hash_of((&body, &theme_name));
     while let Ok((k, r)) = cx.st.mermaid_chan.rx.try_recv() {
         cx.st.mermaid_pending.remove(&k);
         cx.st.mermaid.insert(k, r);
@@ -207,13 +208,13 @@ pub fn show_mermaid(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
         }
         // export et wasm (pas de threads) : rendu synchrone ; sinon en tâche de fond
         if cfg!(target_arch = "wasm32") || cx.st.export {
-            let r = render_mermaid(&body, th.dark);
+            let r = render_mermaid(&body, &theme_name);
             cx.st.mermaid.insert(key, r);
         } else if cx.st.mermaid_pending.insert(key) {
             let tx = cx.st.mermaid_chan.tx.clone();
-            let (c, dark, src) = (ctx.clone(), th.dark, body.clone());
+            let (c, theme, src) = (ctx.clone(), theme_name.clone(), body.clone());
             std::thread::spawn(move || {
-                let _ = tx.send((key, render_mermaid(&src, dark)));
+                let _ = tx.send((key, render_mermaid(&src, &theme)));
                 c.request_repaint();
             });
         }
@@ -669,11 +670,11 @@ mod tests {
     #[test]
     fn mermaid_renders_and_survives_garbage() {
         assert!(matches!(
-            render_mermaid("graph TD\n A-->B", true),
+            render_mermaid("graph TD\n A-->B", "dark"),
             Rendered::Ok(_)
         ));
         // ne doit pas paniquer, quelle que soit l'entrée
-        let _ = render_mermaid("%%%% pas un diagramme ((", false);
-        let _ = render_mermaid("", false);
+        let _ = render_mermaid("%%%% pas un diagramme ((", "default");
+        let _ = render_mermaid("", "default");
     }
 }

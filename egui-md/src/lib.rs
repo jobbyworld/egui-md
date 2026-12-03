@@ -83,6 +83,13 @@ impl State {
             no_slash: self.no_slash,
             max_width: self.max_width,
             overflow_scroll: self.overflow_scroll,
+            table_scroll: self.table_scroll,
+            align: self.align,
+            wide: self.wide,
+            mermaid_theme: self.mermaid_theme,
+            max_image_width: self.max_image_width,
+            default_width: self.default_width,
+            plain_link_click: self.plain_link_click,
             search: self.search,
             inherited_vars: self.inherited_vars,
             is_sub: self.is_sub,
@@ -158,6 +165,20 @@ pub(crate) struct State {
     pub max_width: Option<f32>,
     /// débordement : défiler dans le bloc au lieu de réduire
     pub overflow_scroll: bool,
+    /// débordement propre aux tableaux (`None` : celui de `overflow_scroll`)
+    pub table_scroll: Option<bool>,
+    /// place de la colonne limitée par `max_width` : 0 à gauche, 0,5 au centre (défaut), 1 à droite
+    pub align: Option<f32>,
+    /// blocs de premier niveau dessinés dans toute la largeur, hors de la colonne
+    pub wide: WideBlocks,
+    /// thème des diagrammes Mermaid (`None` : suit le thème clair/sombre de l'ui)
+    pub mermaid_theme: Option<String>,
+    /// largeur maximale d'une image, en points
+    pub max_image_width: Option<f32>,
+    /// largeur de la colonne quand `max_width` n'est pas donnée
+    pub default_width: Option<f32>,
+    /// en lecture seule, un clic simple (sans Cmd/Ctrl) suit un lien
+    pub plain_link_click: bool,
     pub embed: Option<Rc<dyn EmbedHost>>,
     /// fichier Markdown édité (pour les formats étendus et les chemins relatifs)
     pub doc_path: Option<std::path::PathBuf>,
@@ -213,6 +234,16 @@ pub enum Overflow {
     Shrink,
     /// garder la taille naturelle et faire défiler horizontalement dans le bloc
     Scroll,
+}
+
+/// Blocs de premier niveau qui sortent de la colonne limitée par [`MarkdownEditor::set_max_width`]
+/// et prennent toute la largeur disponible.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WideBlocks {
+    pub table: bool,
+    pub code: bool,
+    pub image: bool,
+    pub mermaid: bool,
 }
 
 /// Hooks de l'application hôte pour les wikilinks `[[cible#section|alias]]`.
@@ -353,6 +384,41 @@ impl MarkdownEditor {
     /// Largeur maximale de la colonne de contenu (centrée dans l'espace disponible). `None` : toute la largeur.
     pub fn set_max_width(&mut self, width: Option<f32>) {
         self.st.max_width = width;
+    }
+
+    /// Place de la colonne limitée par `set_max_width` : 0 à gauche, 0,5 au centre (défaut), 1 à droite.
+    pub fn set_align(&mut self, align: f32) {
+        self.st.align = Some(align.clamp(0.0, 1.0));
+    }
+
+    /// Blocs de premier niveau dessinés dans toute la largeur disponible, hors de la colonne de `set_max_width`.
+    pub fn set_wide_blocks(&mut self, wide: WideBlocks) {
+        self.st.wide = wide;
+    }
+
+    /// Débordement des tableaux seuls ; `None` suit `set_overflow`.
+    pub fn set_table_overflow(&mut self, mode: Option<Overflow>) {
+        self.st.table_scroll = mode.map(|m| m == Overflow::Scroll);
+    }
+
+    /// Thème des diagrammes Mermaid : `default`, `dark`, `forest`, `neutral`, `base`. `None` : suit le thème de l'ui.
+    pub fn set_mermaid_theme(&mut self, theme: Option<&str>) {
+        self.st.mermaid_theme = theme.map(str::to_string);
+    }
+
+    /// En lecture seule, un clic simple suit un lien (sinon Cmd/Ctrl+clic, comme dans l'édition).
+    pub fn set_plain_link_click(&mut self, on: bool) {
+        self.st.plain_link_click = on;
+    }
+
+    /// Largeur maximale d'une image, en points (`None` : la colonne).
+    pub fn set_max_image_width(&mut self, width: Option<f32>) {
+        self.st.max_image_width = width;
+    }
+
+    /// Largeur de la colonne quand `set_max_width` n'a pas de valeur (`None` : toute la largeur).
+    pub fn set_default_width(&mut self, width: Option<f32>) {
+        self.st.default_width = width;
     }
 
     /// Comportement des blocs plus larges que la colonne (voir [`Overflow`]).
@@ -712,6 +778,26 @@ impl MarkdownEditor {
         layout
     }
 
+    /// Lecture seule « dans le flux » : sans zone de défilement ni virtualisation, à la largeur de `ui`,
+    /// pour un viewer placé dans une page qui défile déjà. Renvoie les liens suivis.
+    pub fn show_flow(&mut self, ui: &mut egui::Ui) -> Output {
+        #[cfg(feature = "svg-text")]
+        svgtext::install(ui.ctx());
+        let was_ro = self.st.read_only;
+        self.st.read_only = true;
+        let wiki = self.st.wiki.clone();
+        text::set_wiki_exists(
+            wiki.map(|w| Rc::new(move |t: &str| w.exists(t)) as Rc<dyn Fn(&str) -> Option<bool>>),
+        );
+        self.render_blocks(ui, false);
+        self.st.read_only = was_ro;
+        Output {
+            changed: false,
+            link_clicked: self.st.link_clicked.take(),
+            wikilink_clicked: self.st.wikilink_clicked.take(),
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> Output {
         #[cfg(feature = "svg-text")]
         svgtext::install(ui.ctx());
@@ -736,26 +822,9 @@ impl MarkdownEditor {
         if self.st.search.open {
             self.show_search_bar(ui, &mut out);
         }
-        let max_w = self.st.max_width;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let avail = ui.available_width();
-                match max_w {
-                    // colonne centrée de largeur maximale `w`
-                    Some(w) if avail > w + 1.0 => {
-                        let pad = (avail - w) / 2.0;
-                        ui.horizontal_top(|ui| {
-                            ui.add_space(pad);
-                            ui.vertical(|ui| {
-                                ui.set_width(w);
-                                self.render_blocks(ui, true);
-                            });
-                        });
-                    }
-                    _ => self.render_blocks(ui, true),
-                }
-            });
+            .show(ui, |ui| self.render_blocks(ui, true));
 
         out.link_clicked = self.st.link_clicked.take();
         out.wikilink_clicked = self.st.wikilink_clicked.take();
@@ -873,18 +942,45 @@ impl MarkdownEditor {
                     ui.allocate_space(egui::vec2(ui.available_width(), h)).1
                 }
                 _ => {
-                    let r = ui
-                        .scope(|ui| {
-                            let mut cx = blocks::Cx {
-                                st,
-                                th: &th,
-                                hl,
-                                ed: pending_edit,
-                            };
-                            blocks::show_block(ui, &mut cx, b, &mut vec![idx], false);
-                        })
-                        .response
-                        .rect;
+                    // colonne limitée par `max_width` (ou `default_width`), sauf pour un bloc « large »
+                    let wide = match b.kind {
+                        BlockKind::Table => st.wide.table,
+                        BlockKind::Code { .. } => st.wide.code,
+                        BlockKind::Image => st.wide.image,
+                        BlockKind::Mermaid => st.wide.mermaid,
+                        _ => false,
+                    };
+                    let column = st
+                        .max_width
+                        .or(st.default_width)
+                        .filter(|w| !wide && *w > 0.0 && ui.available_width() > *w + 1.0);
+                    let align = st.align.unwrap_or(0.5);
+                    let mut draw = |ui: &mut egui::Ui| {
+                        let mut cx = blocks::Cx {
+                            st,
+                            th: &th,
+                            hl,
+                            ed: pending_edit,
+                        };
+                        blocks::show_block(ui, &mut cx, b, &mut vec![idx], false);
+                    };
+                    let r = match column {
+                        Some(w) => {
+                            let area = ui.available_rect_before_wrap();
+                            let left = area.min.x + (area.width() - w) * align;
+                            let rect = Rect::from_min_max(
+                                Pos2::new(left, area.min.y),
+                                Pos2::new(left + w, area.max.y),
+                            );
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                                ui.set_width(w);
+                                draw(ui)
+                            })
+                            .response
+                            .rect
+                        }
+                        None => ui.scope(|ui| draw(ui)).response.rect,
+                    };
                     st.heights.insert(b.id, r.height());
                     r
                 }
