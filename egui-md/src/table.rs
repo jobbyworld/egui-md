@@ -351,7 +351,7 @@ pub fn show_table(
                             th.clone()
                         };
                         let mut layouter = |ui: &Ui, s: &dyn egui::TextBuffer, w: f32| {
-                            crate::text::layout(ui, s.as_str(), w, cur.then_some(0), &hth, false)
+                            crate::text::layout(ui, s.as_str(), w, cur.then_some(0), &hth, false, None)
                         };
                         // survolée sur un lien, la cellule est inerte : le clic suit le lien au lieu de placer le curseur
                         let hover_key = cell_id(b.id, r, c).value();

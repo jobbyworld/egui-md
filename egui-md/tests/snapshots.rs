@@ -288,3 +288,24 @@ fn only_the_link_is_clickable_not_the_rest_of_the_cell() {
         assert!(g.iter().filter(|x| x.as_str() == "wiki:Accueil").count() == 2 && g.iter().any(|x| x == "https://egui.rs"), "read_only={read_only}: {g:?}");
     }
 }
+
+/// Numéros de section dans la marge, chevrons, et la section « 1.1 » repliée
+#[test]
+fn heading_numbers_and_folded_section() {
+    let md = "# Introduction\n\nUn texte.\n\n## Contexte\n\nCache quand replié.\n\n```rust\nfn x() {}\n```\n\n## Objectifs\n\nVisible.\n\n# Suite\n\nFin.\n";
+    let mut ed = MarkdownEditor::new(md);
+    ed.set_heading_numbers(true);
+    ed.set_fold_sections(true);
+    let mut h = Harness::builder().with_size(Vec2::new(520.0, 380.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            ed.show(ui);
+        },
+        ed,
+    );
+    h.run();
+    // « ## Contexte » : le 2e titre du 1er bloc
+    h.state_mut().fold_section(0, 1, true);
+    h.run();
+    h.run();
+    h.snapshot("heading_numbers_and_folded_section");
+}

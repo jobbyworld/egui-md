@@ -46,6 +46,10 @@ fn finish(
     if let Some(r) = out.cursor_range {
         let line = text::line_of(out.galley.job.text.as_str(), r.primary.index.0);
         st.caret_line.insert(b.id, line);
+        // le curseur est entré dans une section repliée (flèches, recherche) : elle se déplie
+        if out.response.has_focus() {
+            crate::sections::reveal(st, b.id, line);
+        }
         if jumped || out.response.has_focus() && out.response.changed() {
             let rc = out.galley.pos_from_cursor(r.primary);
             let rect = Rect::from_min_size(out.galley_pos + rc.min.to_vec2(), rc.size())
@@ -274,8 +278,10 @@ pub fn show_text(
 
     let caret_line = st.caret_line.get(&b.id).copied();
     let width = ui.available_width();
+    // lignes cachées par une section repliée
+    let hidden: Option<Vec<bool>> = st.line_hidden.get(&b.id).map(|m| m.iter().map(|x| x.is_some()).collect());
     let mut layouter = |ui: &Ui, s: &dyn egui::TextBuffer, w: f32| {
-        text::layout(ui, s.as_str(), w, caret_line, th, lead_task)
+        text::layout(ui, s.as_str(), w, caret_line, th, lead_task, hidden.as_deref())
     };
     let out = TextEdit::multiline(&mut buf)
         .id(id)
@@ -290,6 +296,7 @@ pub fn show_text(
 
     // décorations : cases, règles, barres de citation
     let gpos = out.galley_pos;
+    crate::sections::decorate(ui, st, th, b, &out.galley, gpos, &buf);
     let mut clicked_task = None;
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let click = out.response.clicked()

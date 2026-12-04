@@ -14,6 +14,7 @@ mod code;
 mod media;
 mod props;
 mod search;
+mod sections;
 #[cfg(feature = "svg-text")]
 mod svgtext;
 mod table;
@@ -90,6 +91,8 @@ impl State {
             max_image_width: self.max_image_width,
             default_width: self.default_width,
             plain_link_click: self.plain_link_click,
+            heading_numbers: self.heading_numbers,
+            fold_sections: self.fold_sections,
             search: self.search,
             inherited_vars: self.inherited_vars,
             is_sub: self.is_sub,
@@ -179,6 +182,16 @@ pub(crate) struct State {
     pub default_width: Option<f32>,
     /// en lecture seule, un clic simple (sans Cmd/Ctrl) suit un lien
     pub plain_link_click: bool,
+    /// numéros de section (« 1.2 ») affichés dans la marge devant les titres
+    pub heading_numbers: bool,
+    /// sections de titres repliables (chevron dans la marge)
+    pub fold_sections: bool,
+    /// titres repliés : (id du bloc texte, rang du titre dans ce bloc)
+    pub folded_heads: std::collections::HashSet<(u64, usize)>,
+    /// numéro de section de chaque titre, recalculé à chaque frame
+    pub heading_nums: HashMap<(u64, usize), String>,
+    /// lignes cachées d'un bloc texte (section repliée), et le titre replié qui les cache
+    pub line_hidden: HashMap<u64, Vec<Option<(u64, usize)>>>,
     pub embed: Option<Rc<dyn EmbedHost>>,
     /// fichier Markdown édité (pour les formats étendus et les chemins relatifs)
     pub doc_path: Option<std::path::PathBuf>,
@@ -410,6 +423,49 @@ impl MarkdownEditor {
     /// et le lien montre son source quand le curseur y est.
     pub fn set_plain_link_click(&mut self, on: bool) {
         self.st.plain_link_click = on;
+    }
+
+    /// Numérote les titres (« 1 », « 1.1 », « 1.1.1 »…) dans la marge, d'après leur place dans le document : le texte du
+    /// Markdown n'est pas modifié. Le niveau le plus haut du document est le niveau 1 de la numérotation.
+    pub fn set_heading_numbers(&mut self, on: bool) {
+        self.st.heading_numbers = on;
+    }
+
+    /// Rend les sections de titres repliables : un chevron dans la marge cache tout ce qui suit un titre jusqu'au titre
+    /// suivant de même niveau ou de niveau supérieur. Le texte du Markdown n'est pas modifié.
+    pub fn set_fold_sections(&mut self, on: bool) {
+        self.st.fold_sections = on;
+        if !on {
+            self.st.folded_heads.clear();
+        }
+    }
+
+    /// Replie ou déplie la section du titre de rang `heading` (parmi ceux du bloc `block` de premier niveau). Sans effet si
+    /// `set_fold_sections` n'est pas actif ou si ce titre n'existe pas.
+    pub fn fold_section(&mut self, block: usize, heading: usize, fold: bool) {
+        let Some(b) = self.doc.blocks.get(block).filter(|b| heading < b.headings.len()) else {
+            return;
+        };
+        if !self.st.fold_sections {
+            return;
+        }
+        if fold {
+            self.st.folded_heads.insert((b.id, heading));
+        } else {
+            self.st.folded_heads.remove(&(b.id, heading));
+        }
+    }
+
+    /// Replie (`true`) ou déplie (`false`) toutes les sections qui ont un titre. Sans effet si `set_fold_sections` n'est pas actif.
+    pub fn fold_all(&mut self, fold: bool) {
+        self.st.folded_heads.clear();
+        if fold && self.st.fold_sections {
+            for b in &self.doc.blocks {
+                for i in 0..b.headings.len() {
+                    self.st.folded_heads.insert((b.id, i));
+                }
+            }
+        }
     }
 
     /// Largeur maximale d'une image, en points (`None` : la colonne).
@@ -811,6 +867,7 @@ impl MarkdownEditor {
             return out;
         }
 
+        self.ensure_block();
         self.global_keys(&ctx, &mut out);
         self.navigation(&ctx);
         self.selection_keys(&ctx, &mut out);
@@ -842,6 +899,19 @@ impl MarkdownEditor {
             self.apply_edit(e, &mut out);
         }
         out
+    }
+
+    /// Un document vide n'a aucun bloc : rien où cliquer ni taper. L'éditeur lui donne une ligne vide, avec le focus (ce n'est
+    /// pas une modification : `Output::changed` n'est pas levé, et le texte tapé donnera le texte du document).
+    fn ensure_block(&mut self) {
+        if self.st.read_only || !self.doc.blocks.is_empty() {
+            return;
+        }
+        self.doc.insert_markdown(0, "
+", None);
+        if let Some(b) = self.doc.blocks.first() {
+            self.st.pending_focus = Some((b.id, 0));
+        }
     }
 
     fn show_source(&mut self, ui: &mut egui::Ui, out: &mut Output) {
@@ -916,6 +986,9 @@ impl MarkdownEditor {
             .map(|(i, h)| (i, h.level, h.text.clone()))
             .collect();
         let n = doc.blocks.len();
+        let hidden_blocks = sections::prepare(doc, st);
+        // marge à gauche des blocs : numéros de section et chevrons des titres
+        let gutter = sections::gutter(st);
         st.rects.resize(n, Rect::NOTHING);
         let sel = st.sel.map(|(a, h)| a.min(h)..=a.max(h));
         if n == 0 {
@@ -923,6 +996,12 @@ impl MarkdownEditor {
         }
         for idx in 0..n {
             let b = &doc.blocks[idx];
+            if hidden_blocks.get(idx).copied().unwrap_or(false) {
+                // section repliée : le bloc n'est pas dessiné, il garde une place vide dans `rects`
+                let at = ui.next_widget_position();
+                st.rects[idx] = Rect::from_min_max(at, at);
+                continue;
+            }
             let top = ui.next_widget_position().y;
             let clip = ui.clip_rect();
             let known = st.heights.get(&b.id).copied();
@@ -954,7 +1033,7 @@ impl MarkdownEditor {
                     let column = st
                         .max_width
                         .or(st.default_width)
-                        .filter(|w| !wide && *w > 0.0 && ui.available_width() > *w + 1.0);
+                        .filter(|w| !wide && *w > 0.0 && ui.available_width() - gutter > *w + 1.0);
                     let align = st.align.unwrap_or(0.5);
                     let mut draw = |ui: &mut egui::Ui| {
                         let mut cx = blocks::Cx {
@@ -967,7 +1046,8 @@ impl MarkdownEditor {
                     };
                     let r = match column {
                         Some(w) => {
-                            let area = ui.available_rect_before_wrap();
+                            let mut area = ui.available_rect_before_wrap();
+                            area.min.x += gutter;
                             let left = area.min.x + (area.width() - w) * align;
                             let rect = Rect::from_min_max(
                                 Pos2::new(left, area.min.y),
@@ -979,6 +1059,13 @@ impl MarkdownEditor {
                             })
                             .response
                             .rect
+                        }
+                        None if gutter > 0.0 => {
+                            let mut area = ui.available_rect_before_wrap();
+                            area.min.x += gutter;
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| draw(ui))
+                                .response
+                                .rect
                         }
                         None => ui.scope(|ui| draw(ui)).response.rect,
                     };

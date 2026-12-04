@@ -367,6 +367,7 @@ pub fn layout(
     caret_line: Option<usize>,
     th: &Theme,
     lead_task: bool,
+    folded_lines: Option<&[bool]>,
 ) -> Arc<egui::Galley> {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
@@ -380,6 +381,19 @@ pub fn layout(
         let active = Some(li) == caret_line;
         let line = raw.strip_suffix('\n').unwrap_or(raw);
         let nl = &raw[line.len()..];
+        // ligne d'une section repliée : conservée dans le texte (les décalages ne changent pas), mais invisible
+        if folded_lines.is_some_and(|h| h.get(li).copied().unwrap_or(false)) {
+            job.append(
+                raw,
+                0.0,
+                TextFormat {
+                    font_id: FontId::proportional(TINY),
+                    color: Color32::TRANSPARENT,
+                    ..Default::default()
+                },
+            );
+            continue;
+        }
         let hashes = line.chars().take_while(|c| *c == '#').count();
         if li == 0 && lead_task && line.len() >= 3 {
             let checked = !line.starts_with("[ ]");
