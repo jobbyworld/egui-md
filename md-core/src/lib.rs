@@ -42,6 +42,22 @@ pub struct Heading {
     pub offset: usize,
 }
 
+/// Un titre du plan numéroté ([`Document::numbered_outline`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineEntry {
+    /// indice du bloc de premier niveau qui contient le titre
+    pub block: usize,
+    /// rang du titre parmi ceux de ce bloc
+    pub rank: usize,
+    /// niveau Markdown (1 pour `#`)
+    pub level: u8,
+    /// profondeur dans le plan (0 pour le titre le plus haut, 1 pour ses sous-titres…) : de quoi indenter
+    pub depth: usize,
+    pub text: String,
+    /// « 1 », « 1.2 », « 1.2.1 »…
+    pub number: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Block {
     pub id: u64,
@@ -331,6 +347,37 @@ impl Document {
     }
 
     /// Tous les titres du document, avec index de bloc et numéro de section.
+    /// Le plan numéroté du document : **la** numérotation des titres, partagée par le bloc `[TOC]`, les numéros dans la
+    /// marge (`set_heading_numbers`) et le plan d'un hôte (sa barre latérale), pour qu'ils disent tous la même chose.
+    ///
+    /// La numérotation suit l'imbrication, pas l'écart de niveaux : un `###` sous un `#` est « 1.1 ». Un titre de niveau
+    /// plus haut que le précédent reprend le numéro de son niveau (`## A`, `# B` : « 1 », « 2 »).
+    pub fn numbered_outline(&self) -> Vec<OutlineEntry> {
+        let mut out = vec![];
+        let mut open: Vec<u8> = vec![];
+        let mut counters = [0u32; 7];
+        for (block, b) in self.blocks.iter().enumerate() {
+            for (rank, h) in b.headings.iter().enumerate() {
+                while open.last().is_some_and(|l| *l >= h.level) {
+                    open.pop();
+                }
+                let depth = open.len().min(6);
+                counters[depth] += 1;
+                counters[depth + 1..].iter_mut().for_each(|c| *c = 0);
+                open.push(h.level);
+                out.push(OutlineEntry {
+                    block,
+                    rank,
+                    level: h.level,
+                    depth,
+                    text: h.text.clone(),
+                    number: counters[..=depth].iter().map(|c| c.to_string()).collect::<Vec<_>>().join("."),
+                });
+            }
+        }
+        out
+    }
+
     pub fn outline(&self) -> Vec<(usize, &Heading)> {
         self.blocks
             .iter()
@@ -436,5 +483,21 @@ mod tests {
                 eprintln!("{f}: {} blocs", d.blocks.len());
             }
         }
+    }
+
+    #[test]
+    fn numbered_outline_follows_the_nesting_not_the_gap_between_levels() {
+        let d = Document::parse("# A\n\ntexte\n\n### B\n\n## C\n\n# D\n\n## E\n");
+        let nums: Vec<(String, usize)> = d.numbered_outline().into_iter().map(|e| (e.number, e.depth)).collect();
+        assert_eq!(
+            nums,
+            vec![("1".into(), 0), ("1.1".into(), 1), ("1.2".into(), 1), ("2".into(), 0), ("2.1".into(), 1)]
+        );
+        // a heading of a higher level than the first one starts again at the top
+        let d = Document::parse("## A\n\n# B\n");
+        let nums: Vec<String> = d.numbered_outline().into_iter().map(|e| e.number).collect();
+        assert_eq!(nums, vec!["1", "2"]);
+        let e = &Document::parse("x\n\n```\ncode\n```\n\n# T\n").numbered_outline()[0];
+        assert_eq!((e.level, e.text.as_str()), (1, "T"));
     }
 }

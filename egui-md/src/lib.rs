@@ -155,7 +155,7 @@ pub(crate) struct State {
     /// blocs dont un lien est survolé avec Cmd (rendus inertes pour que le clic n'édite pas)
     pub link_hover: std::collections::HashSet<u64>,
     /// titres du document : (indice de bloc de premier niveau, niveau, texte) — pour les blocs `[TOC]`
-    pub outline: Vec<(usize, u8, String)>,
+    pub outline: Vec<md_core::OutlineEntry>,
     /// action demandée par la barre de format : (bloc, opération)
     pub fmt_req: Option<(u64, &'static str)>,
     /// dernière barre de format affichée : (bloc, rectangle)
@@ -334,7 +334,7 @@ impl MarkdownEditor {
         } else {
             self.st.base_dir.clone().unwrap_or_default().join(path)
         };
-        ctx.forget_image(&format!("file://{}", abs.display()));
+        ctx.forget_image(&media::file_uri(&abs));
         self.st.subs.clear();
         self.st.heights.clear();
         ctx.request_repaint();
@@ -980,11 +980,7 @@ impl MarkdownEditor {
         } else {
             st.inherited_vars.clone().into_iter().chain(fm).collect()
         };
-        st.outline = doc
-            .outline()
-            .into_iter()
-            .map(|(i, h)| (i, h.level, h.text.clone()))
-            .collect();
+        st.outline = doc.numbered_outline();
         let n = doc.blocks.len();
         let hidden_blocks = sections::prepare(doc, st);
         // marge à gauche des blocs : numéros de section et chevrons des titres

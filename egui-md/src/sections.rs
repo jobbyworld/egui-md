@@ -31,8 +31,12 @@ pub fn prepare(doc: &Document, st: &mut State) -> Vec<bool> {
     if st.export || (!st.heading_numbers && !st.fold_sections) {
         return hidden;
     }
-    let min = doc.blocks.iter().flat_map(|b| b.headings.iter().map(|h| h.level)).min().unwrap_or(1);
-    let mut counters = [0u32; 6];
+    // la numérotation du plan (la même que le bloc [TOC] et que le plan de l'hôte)
+    for e in doc.numbered_outline() {
+        if let Some(b) = doc.blocks.get(e.block) {
+            st.heading_nums.insert((b.id, e.rank), e.number);
+        }
+    }
     // la section repliée en cours : (niveau du titre, le titre)
     let mut fold: Option<(u8, (u64, usize))> = None;
     for (bi, b) in doc.blocks.iter().enumerate() {
@@ -56,11 +60,6 @@ pub fn prepare(doc: &Document, st: &mut State) -> Vec<bool> {
                 if fold.is_some_and(|(l, _)| h.level <= l) {
                     fold = None;
                 }
-                let d = (h.level.saturating_sub(min) as usize).min(5);
-                counters[d] += 1;
-                counters[d + 1..].iter_mut().for_each(|c| *c = 0);
-                st.heading_nums
-                    .insert((b.id, hi), counters[..=d].iter().map(|c| c.to_string()).collect::<Vec<_>>().join("."));
                 *slot = fold.map(|(_, who)| who);
                 if fold.is_none() && st.fold_sections && st.folded_heads.contains(&(b.id, hi)) {
                     fold = Some((h.level, (b.id, hi)));

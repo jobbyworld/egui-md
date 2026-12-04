@@ -40,8 +40,6 @@ pub fn show_block(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &mut Vec<usize>, le
 /// Bloc `[TOC]` : table des matières cliquable (numérotée) + la source `[TOC]` éditable dessous.
 fn show_toc(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
     let th = cx.th;
-    let min = cx.st.outline.iter().map(|(_, l, _)| *l).min().unwrap_or(1);
-    let mut counters = [0u32; 6];
     let mut jump = None;
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(10, 6))
@@ -52,20 +50,12 @@ fn show_toc(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
             if cx.st.outline.is_empty() {
                 ui.label(egui::RichText::new("(aucun titre)").color(th.weak));
             }
-            for (idx, level, text) in &cx.st.outline {
-                let d = (level.saturating_sub(min) as usize).min(5);
-                counters[d] += 1;
-                counters[d + 1..].iter_mut().for_each(|c| *c = 0);
-                let num = counters[..=d]
-                    .iter()
-                    .map(|c| c.to_string())
-                    .collect::<Vec<_>>()
-                    .join(".");
+            for e in &cx.st.outline {
                 ui.horizontal(|ui| {
-                    ui.add_space(16.0 * d as f32);
-                    ui.label(egui::RichText::new(num).color(th.weak).small());
-                    if ui.link(text).clicked() {
-                        jump = Some(*idx);
+                    ui.add_space(16.0 * e.depth as f32);
+                    ui.label(egui::RichText::new(&e.number).color(th.weak).small());
+                    if ui.link(&e.text).clicked() {
+                        jump = Some(e.block);
                     }
                 });
             }

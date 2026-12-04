@@ -50,6 +50,22 @@ pub fn parse_image(source: &str) -> Option<(String, String)> {
     Some((alt, src))
 }
 
+/// Un chemin écrit toujours avec des `/`, quel que soit le système (`C:\docs\a.png` donne `C:/docs/a.png`) : les
+/// chemins qui sortent d'egui-md (URI des images, cible des inclusions) sont les mêmes partout.
+pub fn slash(p: &std::path::Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// `file://` + chemin normalisé (`file:///docs/a.png`, `file:///C:/docs/a.png`).
+pub fn file_uri(p: &std::path::Path) -> String {
+    let s = slash(p);
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
 /// URI affichable par les loaders d'egui.
 pub fn image_uri(src: &str, base: Option<&std::path::Path>) -> String {
     if src.starts_with("http://")
@@ -65,7 +81,7 @@ pub fn image_uri(src: &str, base: Option<&std::path::Path>) -> String {
     } else {
         base.map_or_else(|| p.to_path_buf(), |b| b.join(p))
     };
-    format!("file://{}", abs.display())
+    file_uri(&abs)
 }
 
 /// Affiche l'image, ou la raison précise de l'échec du chargement/décodage.
@@ -477,7 +493,8 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                             Some(p.to_path_buf())
                         } else {
                             dir.map(|d| d.join(p))
-                        };
+                        }
+                        .map(|p| std::path::PathBuf::from(slash(&p)));
                         let ectx = crate::EmbedCtx {
                             target: &name,
                             ext: &ext,
