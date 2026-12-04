@@ -14,6 +14,7 @@ mod code;
 mod media;
 mod props;
 mod search;
+mod floating_toc;
 mod sections;
 #[cfg(feature = "svg-text")]
 mod svgtext;
@@ -71,6 +72,12 @@ pub struct StaticLayout {
 }
 
 impl State {
+    /// position écran du titre `rank` du bloc `block` (indice), s'il a été dessiné à cette frame
+    pub(crate) fn doc_heading_y(&self, block: usize, rank: usize) -> Option<f32> {
+        let id = *self.block_ids.get(block)?;
+        self.heading_ys.get(&(id, rank)).copied()
+    }
+
     /// État neuf qui garde la configuration (hôtes, dossier, options), pas l'état d'affichage.
     fn fresh(self) -> State {
         State {
@@ -198,6 +205,19 @@ pub(crate) struct State {
     pub numbering_end: md_core::NumberingState,
     /// numéro de section de chaque titre, recalculé à chaque frame
     pub heading_nums: HashMap<(u64, usize), String>,
+    /// position écran (y) de chaque titre dessiné à cette frame
+    pub heading_ys: HashMap<(u64, usize), f32>,
+    /// l'identité de chaque bloc de premier niveau, à cette frame
+    pub block_ids: Vec<u64>,
+    /// sommaire flottant : la pastille et sa fenêtre
+    pub floating_toc: bool,
+    pub toc_open: bool,
+    pub toc_last_offset: f32,
+    pub toc_last_scroll: f64,
+    /// titres (rang dans le plan) dont les sous-titres sont repliés dans le sommaire flottant
+    pub toc_collapsed: std::collections::HashSet<usize>,
+    /// après un clic dans le sommaire flottant : le rang (dans son bloc) du titre où défiler
+    pub scroll_heading: Option<usize>,
     /// lignes cachées d'un bloc texte (section repliée), et le titre replié qui les cache
     pub line_hidden: HashMap<u64, Vec<Option<(u64, usize)>>>,
     pub embed: Option<Rc<dyn EmbedHost>>,
@@ -441,6 +461,13 @@ impl MarkdownEditor {
 
     /// Rend les sections de titres repliables : un chevron dans la marge cache tout ce qui suit un titre jusqu'au titre
     /// suivant de même niveau ou de niveau supérieur. Le texte du Markdown n'est pas modifié.
+    pub fn set_floating_toc(&mut self, on: bool) {
+        self.st.floating_toc = on;
+        if !on {
+            self.st.toc_open = false;
+        }
+    }
+
     pub fn set_fold_sections(&mut self, on: bool) {
         self.st.fold_sections = on;
         if !on {
@@ -975,9 +1002,12 @@ impl MarkdownEditor {
         if self.st.search.open {
             self.show_search_bar(ui, &mut out);
         }
-        egui::ScrollArea::vertical()
+        let scrolled = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| self.render_blocks(ui, true));
+        if self.st.floating_toc {
+            floating_toc::show(ui, &mut self.st, scrolled.inner_rect, scrolled.state.offset().y);
+        }
 
         out.link_clicked = self.st.link_clicked.take();
         out.wikilink_clicked = self.st.wikilink_clicked.take();
@@ -1043,6 +1073,7 @@ impl MarkdownEditor {
 
     fn render_blocks(&mut self, ui: &mut egui::Ui, virtualize: bool) {
         let th = Theme::from_ui(ui);
+        self.st.heading_ys.clear();
         let Self {
             doc,
             st,
@@ -1075,6 +1106,7 @@ impl MarkdownEditor {
             st.inherited_vars.clone().into_iter().chain(fm).collect()
         };
         st.outline = doc.numbered_outline_from(&st.numbering_start).0;
+        st.block_ids = doc.blocks.iter().map(|b| b.id).collect();
         let n = doc.blocks.len();
         let hidden_blocks = sections::prepare(doc, st);
         // marge à gauche des blocs : numéros de section et chevrons des titres
@@ -1168,7 +1200,13 @@ impl MarkdownEditor {
                 ui.painter().rect_filled(rect.expand(4.0), 4.0, th.sel_fill);
             }
             if st.scroll_to == Some(idx) {
-                ui.scroll_to_rect(rect, Some(egui::Align::TOP));
+                // un titre précis du bloc (sommaire flottant) : on défile jusqu'à lui plutôt qu'au haut du bloc
+                let target = st
+                    .scroll_heading
+                    .take()
+                    .and_then(|hi| st.heading_ys.get(&(b.id, hi)).copied())
+                    .map_or(rect, |y| Rect::from_min_max(egui::pos2(rect.left(), y - 14.0), egui::pos2(rect.right(), y + 14.0)));
+                ui.scroll_to_rect(target, Some(egui::Align::TOP));
                 st.scroll_to = None;
             }
             ui.add_space(6.0);

@@ -37,7 +37,7 @@ pub fn show_block(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &mut Vec<usize>, le
     }
 }
 
-/// Bloc `[TOC]` : table des matières cliquable (numérotée) + la source `[TOC]` éditable dessous.
+/// Bloc `[TOC]` : la table des matières cliquable (numérotée), puis sa source `[TOC]` (une ligne) éditable au survol.
 fn show_toc(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
     let th = cx.th;
     let mut jump = None;
@@ -47,6 +47,7 @@ fn show_toc(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
         .fill(th.code_bg)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "toc", "Table des matières");
             if cx.st.outline.is_empty() {
                 ui.label(egui::RichText::new("(aucun titre)").color(th.weak));
             }
@@ -63,7 +64,6 @@ fn show_toc(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
     if jump.is_some() {
         cx.st.scroll_to = jump;
     }
-    widgets::show_raw(ui, cx.st, cx.th, b, path, cx.ed, "toc");
 }
 
 fn show_children(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &mut Vec<usize>) {

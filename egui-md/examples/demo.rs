@@ -172,6 +172,7 @@ struct App {
     scroll: bool,
     numbers: bool,
     fold: bool,
+    floating_toc: bool,
     /// panneau « Code » : tout le Markdown (frontmatter compris) dans un champ de code, synchronisé avec l'éditeur
     code: bool,
     code_text: String,
@@ -246,6 +247,9 @@ impl eframe::App for App {
             }
             if ui.checkbox(&mut self.numbers, "Numéroter les titres").changed() {
                 self.ed.set_heading_numbers(self.numbers);
+            }
+            if ui.checkbox(&mut self.floating_toc, "Sommaire flottant").changed() {
+                self.ed.set_floating_toc(self.floating_toc);
             }
             if ui.checkbox(&mut self.fold, "Sections repliables").changed() {
                 self.ed.set_fold_sections(self.fold);
@@ -433,6 +437,7 @@ fn main() -> eframe::Result {
         Box::new(move |_| {
             let mut ed = MarkdownEditor::new(&src);
             ed.set_base_dir(base.clone());
+            ed.set_floating_toc(true);
             ed.set_property_host(Host);
             ed.set_wikilink_host(Wiki);
             ed.set_embed_host(Embeds);
@@ -456,6 +461,7 @@ fn main() -> eframe::Result {
                 narrow: false,
                 numbers: false,
                 fold: false,
+                floating_toc: true,
                 code: false,
                 code_text: String::new(),
                 code_synced: String::new(),

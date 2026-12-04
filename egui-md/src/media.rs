@@ -145,6 +145,9 @@ pub fn show_image(
         let (src, _) = substitute(&src, &st.vars);
         let uri = image_uri(&src, st.base_dir.as_deref());
         let w = st.max_image_width.map_or(ui.available_width(), |m| m.min(ui.available_width()));
+        // le titre de l'image devient sa source (éditable sur place) au survol
+        let title = if alt.is_empty() { format!("🖼 {src}") } else { format!("🖼 {alt} · {src}") };
+        widgets::show_title_source(ui, st, th, b, path, ed, "image", &title);
         // on interroge le loader nous-mêmes pour pouvoir dire *pourquoi* une image ne s'affiche pas
         match ui.ctx().try_load_image(&uri, egui::SizeHint::default()) {
             Err(e) => {
@@ -168,8 +171,9 @@ pub fn show_image(
                 add_image(ui, img, w, Color32::WHITE, st.overflow_scroll);
             }
         }
+    } else {
+        widgets::show_raw(ui, st, th, b, path, ed, "image");
     }
-    widgets::show_raw(ui, st, th, b, path, ed, "image");
 }
 
 // ---------------------------------------------------------------- Mermaid
@@ -474,14 +478,11 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "⤷ {name}{}",
-                                what.as_ref().map(|w| format!(" › {w}")).unwrap_or_default()
-                            ))
-                            .small()
-                            .color(th.weak),
+                        let title = format!(
+                            "⤷ {name}{}",
+                            what.as_ref().map(|w| format!(" › {w}")).unwrap_or_default()
                         );
+                        widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &title);
                         let dir = cx
                             .st
                             .doc_path
@@ -509,7 +510,6 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                         };
                         host.show(ui, &ectx);
                     });
-                widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
                 return;
             }
         }
@@ -527,7 +527,7 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     "⤷ {name}{}",
                     what.as_ref().map(|w| format!(" › {w}")).unwrap_or_default()
                 );
-                ui.label(RichText::new(title).small().color(th.weak));
+                widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &title);
                 if !missing.is_empty() {
                     let list = missing
                         .iter()
@@ -603,8 +603,9 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     cx.st.link_clicked = Some(l);
                 }
             });
+    } else {
+        widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
     }
-    widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
 }
 
 #[cfg(test)]

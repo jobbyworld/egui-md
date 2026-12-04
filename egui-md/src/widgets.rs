@@ -714,6 +714,52 @@ pub fn show_raw(
     ed: &mut Option<Edit>,
     label: &str,
 ) {
+    show_raw_inner(ui, st, th, b, path, ed, label, false)
+}
+
+/// Le titre d'un bloc rendu (inclusion, `[TOC]`) : une ligne grise qui, au survol (ou avec le focus), devient la source
+/// du bloc, éditable sur place.
+#[allow(clippy::too_many_arguments)]
+pub fn show_title_source(
+    ui: &mut Ui,
+    st: &mut State,
+    th: &Theme,
+    b: &Block,
+    path: &[usize],
+    ed: &mut Option<Edit>,
+    label: &str,
+    title: &str,
+) {
+    if st.export {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let key = Id::new(("title-source-zone", b.id));
+    let zone: Option<egui::Rect> = ctx.data(|d| d.get_temp(key));
+    let focused = ctx.memory(|m| m.has_focus(widget_id(b.id)));
+    let pending = st.pending_focus.is_some_and(|(i, _)| i == b.id);
+    let hovered = zone.is_some_and(|z| ctx.pointer_hover_pos().is_some_and(|p| z.contains(p)));
+    let width = ui.available_width();
+    let rect = if focused || pending || hovered {
+        ui.scope(|ui| show_raw_inner(ui, st, th, b, path, ed, label, true)).response.rect
+    } else {
+        ui.label(egui::RichText::new(title).small().color(th.weak)).rect
+    };
+    ctx.data_mut(|d| d.insert_temp(key, egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height().max(14.0)))));
+}
+
+/// Le corps de `show_raw`; `inline`: la ligne seule, sans cadre (dans le cadre d'un rendu).
+#[allow(clippy::too_many_arguments)]
+fn show_raw_inner(
+    ui: &mut Ui,
+    st: &mut State,
+    th: &Theme,
+    b: &Block,
+    path: &[usize],
+    ed: &mut Option<Edit>,
+    label: &str,
+    inline: bool,
+) {
     if st.export && matches!(label, "image" | "inclusion" | "toc") {
         return;
     }
@@ -728,11 +774,10 @@ pub fn show_raw(
     let mut buf = core.to_string();
     let mut jumped = false;
     let mut out_opt = None;
-    egui::Frame::new()
-        .stroke(Stroke::new(1.0, th.weak.gamma_multiply(0.5)))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
+    // la source d'une inclusion ou d'une [TOC] tient sur une ligne : pas d'étiquette, une marge réduite
+    let compact = matches!(label, "inclusion" | "toc");
+    let mut body = |ui: &mut Ui| {
+        if !compact && !inline {
             ui.label(
                 egui::RichText::new(if label.is_empty() {
                     kind_label(&b.kind)
@@ -742,19 +787,29 @@ pub fn show_raw(
                 .small()
                 .color(th.weak),
             );
-            jumped = apply_pending(ui, st, b.id, id, |c| c.min(core_len));
-            let out = TextEdit::multiline(&mut buf)
-                .id(id)
-                .font(th.mono.clone())
-                .desired_width(ui.available_width())
-                .desired_rows(1)
-                .lock_focus(true)
-                .interactive(!ro)
-                .frame(egui::Frame::NONE)
-                .show(ui);
-            crate::a11y::label(ui.ctx(), id, &format!("Source du bloc {label}"));
-            out_opt = Some(out);
-        });
+        }
+        jumped = apply_pending(ui, st, b.id, id, |c| c.min(core_len));
+        let out = TextEdit::multiline(&mut buf)
+            .id(id)
+            .font(th.mono.clone())
+            .desired_width(ui.available_width())
+            .desired_rows(1)
+            .lock_focus(true)
+            .interactive(!ro)
+            .frame(egui::Frame::NONE)
+            .show(ui);
+        crate::a11y::label(ui.ctx(), id, &format!("Source du bloc {label}"));
+        out_opt = Some(out);
+    };
+    if inline {
+        body(ui);
+    } else {
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, th.weak.gamma_multiply(0.5)))
+            .corner_radius(6.0)
+            .inner_margin(if compact { egui::Margin::symmetric(8, 2) } else { egui::Margin::same(8) })
+            .show(ui, body);
+    }
     let out = out_opt.unwrap();
     finish(ui, st, b, id, &out, jumped);
     if buf != core {

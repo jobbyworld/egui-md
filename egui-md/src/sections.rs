@@ -81,9 +81,10 @@ pub fn prepare(doc: &Document, st: &mut State) -> Vec<bool> {
 /// Numéros et chevrons des titres d'un bloc texte, dessinés dans la marge. `gpos` : position écran du texte, `buf` : le
 /// texte édité du bloc (les `offset` des titres sont des octets de ce texte, qui est le début du source du bloc).
 pub fn decorate(ui: &mut Ui, st: &mut State, th: &Theme, b: &md_core::Block, galley: &egui::Galley, gpos: Pos2, buf: &str) {
-    if st.export || (!st.heading_numbers && !st.fold_sections) {
+    if st.export {
         return;
     }
+    let decorated = st.heading_numbers || st.fold_sections;
     let hidden = st.line_hidden.get(&b.id).cloned();
     for (hi, h) in b.headings.iter().enumerate() {
         if h.offset > buf.len() || !buf.is_char_boundary(h.offset) {
@@ -96,6 +97,11 @@ pub fn decorate(ui: &mut Ui, st: &mut State, th: &Theme, b: &md_core::Block, gal
         let ch = buf[..h.offset].chars().count();
         let r = galley.pos_from_cursor(egui::text::CCursor::new(ch));
         let y = gpos.y + r.min.y + (r.height() / 2.0).min(th.heading_size(h.level as usize) * 0.7);
+        // où est le titre à l'écran (le sommaire flottant, le défilement jusqu'à lui)
+        st.heading_ys.insert((b.id, hi), y);
+        if !decorated {
+            continue;
+        }
         if st.fold_sections {
             let folded = st.folded_heads.contains(&(b.id, hi));
             let numbers = if st.heading_numbers { NUMBERS_W } else { 0.0 };
@@ -115,7 +121,7 @@ pub fn decorate(ui: &mut Ui, st: &mut State, th: &Theme, b: &md_core::Block, gal
         if st.heading_numbers {
             if let Some(num) = st.heading_nums.get(&(b.id, hi)) {
                 let font = FontId::proportional((th.heading_size(h.level as usize) * 0.62).max(th.base * 0.8));
-                ui.painter().text(Pos2::new(gpos.x - 8.0, y), Align2::RIGHT_CENTER, num, font, th.weak);
+                ui.painter().text(Pos2::new(gpos.x - 8.0, y), Align2::RIGHT_CENTER, num, font, Color32::from_gray(140));
             }
         }
     }
