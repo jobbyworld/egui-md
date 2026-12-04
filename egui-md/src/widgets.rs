@@ -733,6 +733,12 @@ pub fn show_title_source(
     if st.export {
         return;
     }
+    // un bloc en lecture seule (le sous-bloc d'une inclusion, un document affiché sans édition) n'a pas de source à
+    // montrer au survol : le titre reste un titre
+    if st.read_only {
+        ui.label(egui::RichText::new(title).small().color(th.weak));
+        return;
+    }
     let ctx = ui.ctx().clone();
     let key = crate::gid(("title-source-zone", b.id));
     let zone: Option<egui::Rect> = ctx.data(|d| d.get_temp(key));
