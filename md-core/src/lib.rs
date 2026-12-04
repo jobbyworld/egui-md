@@ -42,6 +42,34 @@ pub struct Heading {
     pub offset: usize,
 }
 
+/// Où en est la numérotation des titres : de quoi continuer le plan d'un autre document ([`Document::numbered_outline_from`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NumberingState {
+    open: Vec<u8>,
+    counters: [u32; 7],
+    /// nombre de titres déjà numérotés
+    pub count: usize,
+}
+
+/// Un titre du plan numéroté ([`Document::numbered_outline`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineEntry {
+    /// rang du titre dans tout le plan (0 pour le premier ; il continue après `NumberingState::count` quand le plan en
+    /// continue un autre) : l'identité stable d'un titre, par exemple pour garder les sections repliées d'une note
+    pub index: usize,
+    /// indice du bloc de premier niveau qui contient le titre
+    pub block: usize,
+    /// rang du titre parmi ceux de ce bloc
+    pub rank: usize,
+    /// niveau Markdown (1 pour `#`)
+    pub level: u8,
+    /// profondeur dans le plan (0 pour le titre le plus haut, 1 pour ses sous-titres…) : de quoi indenter
+    pub depth: usize,
+    pub text: String,
+    /// « 1 », « 1.2 », « 1.2.1 »…
+    pub number: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Block {
     pub id: u64,
@@ -331,6 +359,47 @@ impl Document {
     }
 
     /// Tous les titres du document, avec index de bloc et numéro de section.
+    /// Le plan numéroté du document : **la** numérotation des titres, partagée par le bloc `[TOC]`, les numéros dans la
+    /// marge (`set_heading_numbers`) et le plan d'un hôte (sa barre latérale), pour qu'ils disent tous la même chose.
+    ///
+    /// La numérotation suit l'imbrication, pas l'écart de niveaux : un `###` sous un `#` est « 1.1 ». Un titre de niveau
+    /// plus haut que le précédent reprend le numéro de son niveau (`## A`, `# B` : « 1 », « 2 »).
+    pub fn numbered_outline(&self) -> Vec<OutlineEntry> {
+        self.numbered_outline_from(&NumberingState::default()).0
+    }
+
+    /// Le plan numéroté d'un document qui **continue** un autre : `start` est l'état de la numérotation à la fin du
+    /// précédent. Renvoie aussi l'état à la fin de celui-ci. C'est ainsi qu'un texte découpé en plusieurs morceaux (un
+    /// morceau par inclusion, dans une note) garde une seule numérotation.
+    pub fn numbered_outline_from(&self, start: &NumberingState) -> (Vec<OutlineEntry>, NumberingState) {
+        let mut out = vec![];
+        let mut open: Vec<u8> = start.open.clone();
+        let mut counters = start.counters;
+        let mut index = start.count;
+        for (block, b) in self.blocks.iter().enumerate() {
+            for (rank, h) in b.headings.iter().enumerate() {
+                while open.last().is_some_and(|l| *l >= h.level) {
+                    open.pop();
+                }
+                let depth = open.len().min(6);
+                counters[depth] += 1;
+                counters[depth + 1..].iter_mut().for_each(|c| *c = 0);
+                open.push(h.level);
+                out.push(OutlineEntry {
+                    index,
+                    block,
+                    rank,
+                    level: h.level,
+                    depth,
+                    text: h.text.clone(),
+                    number: counters[..=depth].iter().map(|c| c.to_string()).collect::<Vec<_>>().join("."),
+                });
+                index += 1;
+            }
+        }
+        (out, NumberingState { open, counters, count: index })
+    }
+
     pub fn outline(&self) -> Vec<(usize, &Heading)> {
         self.blocks
             .iter()
@@ -436,5 +505,37 @@ mod tests {
                 eprintln!("{f}: {} blocs", d.blocks.len());
             }
         }
+    }
+
+    #[test]
+    fn numbered_outline_follows_the_nesting_not_the_gap_between_levels() {
+        let d = Document::parse("# A\n\ntexte\n\n### B\n\n## C\n\n# D\n\n## E\n");
+        let nums: Vec<(String, usize)> = d.numbered_outline().into_iter().map(|e| (e.number, e.depth)).collect();
+        assert_eq!(
+            nums,
+            vec![("1".into(), 0), ("1.1".into(), 1), ("1.2".into(), 1), ("2".into(), 0), ("2.1".into(), 1)]
+        );
+        // a heading of a higher level than the first one starts again at the top
+        let d = Document::parse("## A\n\n# B\n");
+        let nums: Vec<String> = d.numbered_outline().into_iter().map(|e| e.number).collect();
+        assert_eq!(nums, vec!["1", "2"]);
+        let e = &Document::parse("x\n\n```\ncode\n```\n\n# T\n").numbered_outline()[0];
+        assert_eq!((e.level, e.text.as_str()), (1, "T"));
+    }
+
+    #[test]
+    fn a_split_document_keeps_one_numbering() {
+        let whole = Document::parse("# A\n\n## B\n\n# C\n\n## D\n");
+        let all: Vec<String> = whole.numbered_outline().into_iter().map(|e| e.number).collect();
+        // the same text cut in two pieces, the second one continues the first
+        let first = Document::parse("# A\n\n## B\n");
+        let second = Document::parse("# C\n\n## D\n");
+        let (a, end) = first.numbered_outline_from(&NumberingState::default());
+        let (b, end2) = second.numbered_outline_from(&end);
+        let joined: Vec<String> = a.iter().chain(b.iter()).map(|e| e.number.clone()).collect();
+        assert_eq!(joined, all);
+        let idx: Vec<usize> = a.iter().chain(b.iter()).map(|e| e.index).collect();
+        assert_eq!(idx, vec![0, 1, 2, 3]);
+        assert_eq!(end2.count, 4);
     }
 }

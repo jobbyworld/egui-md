@@ -37,11 +37,9 @@ pub fn show_block(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &mut Vec<usize>, le
     }
 }
 
-/// Bloc `[TOC]` : table des matières cliquable (numérotée) + la source `[TOC]` éditable dessous.
+/// Bloc `[TOC]` : la table des matières cliquable (numérotée), puis sa source `[TOC]` (une ligne) éditable au survol.
 fn show_toc(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
     let th = cx.th;
-    let min = cx.st.outline.iter().map(|(_, l, _)| *l).min().unwrap_or(1);
-    let mut counters = [0u32; 6];
     let mut jump = None;
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(10, 6))
@@ -49,23 +47,16 @@ fn show_toc(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
         .fill(th.code_bg)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "toc", "Table des matières");
             if cx.st.outline.is_empty() {
                 ui.label(egui::RichText::new("(aucun titre)").color(th.weak));
             }
-            for (idx, level, text) in &cx.st.outline {
-                let d = (level.saturating_sub(min) as usize).min(5);
-                counters[d] += 1;
-                counters[d + 1..].iter_mut().for_each(|c| *c = 0);
-                let num = counters[..=d]
-                    .iter()
-                    .map(|c| c.to_string())
-                    .collect::<Vec<_>>()
-                    .join(".");
+            for e in &cx.st.outline {
                 ui.horizontal(|ui| {
-                    ui.add_space(16.0 * d as f32);
-                    ui.label(egui::RichText::new(num).color(th.weak).small());
-                    if ui.link(text).clicked() {
-                        jump = Some(*idx);
+                    ui.add_space(16.0 * e.depth as f32);
+                    ui.label(egui::RichText::new(&e.number).color(th.weak).small());
+                    if ui.link(&e.text).clicked() {
+                        jump = Some(e.block);
                     }
                 });
             }
@@ -73,7 +64,6 @@ fn show_toc(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
     if jump.is_some() {
         cx.st.scroll_to = jump;
     }
-    widgets::show_raw(ui, cx.st, cx.th, b, path, cx.ed, "toc");
 }
 
 fn show_children(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &mut Vec<usize>) {
@@ -233,7 +223,7 @@ fn show_callout(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &mut Vec<usize>, ty: 
                     cx.st.folded.insert(b.id, !folded);
                 }
                 let mut t = title.clone();
-                let id = Id::new(("mdtitle", b.id));
+                let id = crate::gid(("mdtitle", b.id));
                 let tr = TextEdit::singleline(&mut t)
                     .id(id)
                     .hint_text(label)

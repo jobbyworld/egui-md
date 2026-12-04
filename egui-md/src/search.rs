@@ -33,7 +33,7 @@ pub struct Search {
 }
 
 pub fn query_id() -> Id {
-    Id::new("md-search-query")
+    crate::gid("md-search-query")
 }
 
 const MAX_MATCHES: usize = 5000;

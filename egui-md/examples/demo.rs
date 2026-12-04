@@ -170,12 +170,48 @@ struct App {
     status: String,
     narrow: bool,
     scroll: bool,
+    numbers: bool,
+    fold: bool,
+    floating_toc: bool,
+    /// panneau « Code » : tout le Markdown (frontmatter compris) dans un champ de code, synchronisé avec l'éditeur
+    code: bool,
+    code_text: String,
+    /// le texte que l'éditeur et le champ de code avaient en commun à la dernière frame
+    code_synced: String,
+    /// menu contextuel : position d'ouverture et champ qui avait le focus
+    menu: Option<(egui::Pos2, Option<egui::Id>)>,
+    /// action du menu à jouer au début de la frame suivante (l'éditeur a alors retrouvé le focus)
+    pending: Option<egui::Event>,
+    /// « Coller du markdown » demandé : le texte du presse-papiers arrive (événement `Paste`) à la frame suivante, il est
+    /// alors collé comme des blocs et n'est pas donné au champ de texte
+    paste_markdown: u8,
+}
+
+/// Les fins de ligne finales ne comptent pas pour savoir si l'éditeur et le champ de code diffèrent
+fn same(a: &str, b: &str) -> bool {
+    a.trim_end_matches('\n') == b.trim_end_matches('\n')
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // couper / copier / coller du menu contextuel : les mêmes événements que les raccourcis du clavier
+        raw_input.events.extend(self.pending.take());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         egui_extras::install_image_loaders(&ctx);
+        if self.paste_markdown > 0 {
+            let text = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None }));
+            if let Some(text) = text {
+                // le texte est du Markdown : ses blocs sont insérés, le champ de texte ne le reçoit pas
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+                self.status = if self.ed.paste_markdown(&text) { "markdown collé".into() } else { "rien à coller".into() };
+                self.paste_markdown = 0;
+            } else {
+                self.paste_markdown -= 1;
+            }
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             if let Some(p) = &self.path {
                 self.status = match std::fs::write(p, self.ed.to_markdown()) {
@@ -183,6 +219,10 @@ impl eframe::App for App {
                     Err(e) => format!("erreur : {e}"),
                 };
             }
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::V)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            self.paste_markdown = 30;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash)) {
             self.ed.set_source_mode(!self.ed.is_source_mode());
@@ -205,22 +245,37 @@ impl eframe::App for App {
                     egui_md::Overflow::Shrink
                 });
             }
+            if ui.checkbox(&mut self.numbers, "Numéroter les titres").changed() {
+                self.ed.set_heading_numbers(self.numbers);
+            }
+            if ui.checkbox(&mut self.floating_toc, "Sommaire flottant").changed() {
+                self.ed.set_floating_toc(self.floating_toc);
+            }
+            if ui.checkbox(&mut self.fold, "Sections repliables").changed() {
+                self.ed.set_fold_sections(self.fold);
+            }
+            if self.fold {
+                ui.horizontal(|ui| {
+                    if ui.small_button("Tout replier").clicked() {
+                        self.ed.fold_all(true);
+                    }
+                    if ui.small_button("Tout déplier").clicked() {
+                        self.ed.fold_all(false);
+                    }
+                });
+            }
+            ui.checkbox(&mut self.code, "Code (front matter inclus)");
             if ui.button("+ propriétés").clicked() {
                 self.ed.add_frontmatter();
             }
             ui.heading("Plan");
-            let outline: Vec<(usize, u8, String)> = self
-                .ed
-                .doc
-                .outline()
-                .into_iter()
-                .map(|(i, h)| (i, h.level, h.text.clone()))
-                .collect();
-            for (idx, level, text) in outline {
+            // la même numérotation que le bloc [TOC] et que les numéros de titres, option cochée ou non
+            for e in self.ed.doc.numbered_outline() {
                 ui.horizontal(|ui| {
-                    ui.add_space(8.0 * (level as f32 - 1.0));
-                    if ui.link(text).clicked() {
-                        self.ed.scroll_to_block(idx);
+                    ui.add_space(10.0 * e.depth as f32);
+                    ui.weak(&e.number);
+                    if ui.link(&e.text).clicked() {
+                        self.ed.scroll_to_block(e.block);
                     }
                 });
             }
@@ -237,7 +292,51 @@ impl eframe::App for App {
                 self.status
             ));
         });
+        // panneau « Code » : tout le fichier, front matter compris, à gauche du rendu (éditable dans les deux sens)
+        if self.code && !self.ed.is_source_mode() {
+            let current = self.ed.to_markdown();
+            if !same(&current, &self.code_synced) || self.code_text.is_empty() && !current.trim().is_empty() {
+                // l'éditeur a changé : le champ de code suit
+                self.code_text = current.clone();
+                self.code_synced = current;
+            }
+            egui::Panel::right("code").default_size(420.0).resizable(true).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("Code");
+                    ui.weak("Markdown complet");
+                });
+                let mut edited = false;
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                    edited = ui
+                        .add(
+                            egui::TextEdit::multiline(&mut self.code_text)
+                                .id(egui::Id::new("demo-code"))
+                                .code_editor()
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(30)
+                                .lock_focus(true),
+                        )
+                        .changed();
+                });
+                if edited {
+                    // le champ de code a changé : l'éditeur relit tout le texte
+                    self.ed.set_markdown(&self.code_text);
+                    self.code_synced = self.code_text.clone();
+                    self.status = "modifié (Cmd+S pour enregistrer)".into();
+                }
+            });
+        } else if !self.code {
+            self.code_synced.clear();
+            self.code_text.clear();
+        }
         egui::CentralPanel::default().show(ui, |ui| {
+            // menu contextuel : clic droit dans l'éditeur
+            let area = ui.max_rect();
+            if ctx.input(|i| i.pointer.secondary_clicked()) {
+                if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()).filter(|p| area.contains(*p)) {
+                    self.menu = Some((pos, ctx.memory(|m| m.focused())));
+                }
+            }
             let out = self.ed.show(ui);
             if let Some(url) = out.link_clicked {
                 ctx.open_url(egui::OpenUrl::new_tab(url));
@@ -249,6 +348,74 @@ impl eframe::App for App {
                 self.status = "modifié (Cmd+S pour enregistrer)".into();
             }
         });
+        self.context_menu(&ctx);
+    }
+}
+
+impl App {
+    /// Couper, copier, coller, tout sélectionner : le clic sur un bouton prendrait le focus du champ de texte, donc le
+    /// menu le lui rend et l'événement (`Cut`, `Copy`, `Paste`) est joué au début de la frame suivante
+    fn context_menu(&mut self, ctx: &egui::Context) {
+        let Some((pos, focus)) = self.menu else { return };
+        let mut action: Option<egui::Event> = None;
+        let mut close = false;
+        let mut select_all = false;
+        let mut md_paste = false;
+        let area = egui::Area::new(egui::Id::new("demo-context-menu")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(170.0);
+                ui.style_mut().spacing.button_padding = egui::vec2(8.0, 4.0);
+                if ui.add(egui::Button::new("Couper").shortcut_text("Ctrl+X").frame(false)).clicked() {
+                    action = Some(egui::Event::Cut);
+                }
+                if ui.add(egui::Button::new("Copier").shortcut_text("Ctrl+C").frame(false)).clicked() {
+                    action = Some(egui::Event::Copy);
+                }
+                if ui.add(egui::Button::new("Coller").shortcut_text("Ctrl+V").frame(false)).clicked() {
+                    // le texte du presse-papiers est donné par le système à la frame suivante
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    close = true;
+                }
+                if ui.add(egui::Button::new("Coller du markdown").shortcut_text("Ctrl+Maj+V").frame(false)).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    self.paste_markdown = 30;
+                    md_paste = true;
+                    close = true;
+                }
+                ui.separator();
+                if ui.add(egui::Button::new("Tout sélectionner").shortcut_text("Ctrl+A").frame(false)).clicked() {
+                    select_all = true;
+                }
+            });
+        });
+        if action.is_some() || select_all {
+            close = true;
+        }
+        if let Some(e) = action {
+            self.pending = Some(e);
+        }
+        if select_all {
+            // Ctrl+A passe par le clavier de l'éditeur : un événement touche
+            self.pending = Some(egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            });
+        }
+        if close {
+            // le Markdown collé est inséré en blocs : le champ de texte ne doit pas le recevoir, il ne retrouve pas le focus
+            if let Some(id) = focus.filter(|_| !md_paste) {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            self.menu = None;
+        } else if ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape))
+            && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| area.response.rect.contains(p)))
+            && !ctx.input(|i| i.pointer.secondary_pressed())
+        {
+            self.menu = None;
+        }
     }
 }
 
@@ -270,6 +437,7 @@ fn main() -> eframe::Result {
         Box::new(move |_| {
             let mut ed = MarkdownEditor::new(&src);
             ed.set_base_dir(base.clone());
+            ed.set_floating_toc(true);
             ed.set_property_host(Host);
             ed.set_wikilink_host(Wiki);
             ed.set_embed_host(Embeds);
@@ -291,6 +459,15 @@ fn main() -> eframe::Result {
                 path,
                 status: String::new(),
                 narrow: false,
+                numbers: false,
+                fold: false,
+                floating_toc: true,
+                code: false,
+                code_text: String::new(),
+                code_synced: String::new(),
+                menu: None,
+                pending: None,
+                paste_markdown: 0,
                 scroll: false,
             }))
         }),

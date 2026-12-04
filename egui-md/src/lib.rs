@@ -14,6 +14,9 @@ mod code;
 mod media;
 mod props;
 mod search;
+mod floating_toc;
+pub use floating_toc::{FloatingToc, TocItem};
+mod sections;
 #[cfg(feature = "svg-text")]
 mod svgtext;
 mod table;
@@ -23,6 +26,7 @@ mod widgets;
 
 pub use md_core;
 use md_core::{BlockKind, Document};
+pub use md_core::{NumberingState, OutlineEntry};
 pub use props::{PropCtx, PropType, PropertyHost, TypeMap};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -69,6 +73,12 @@ pub struct StaticLayout {
 }
 
 impl State {
+    /// position écran du titre `rank` du bloc `block` (indice), s'il a été dessiné à cette frame
+    pub(crate) fn doc_heading_y(&self, block: usize, rank: usize) -> Option<f32> {
+        let id = *self.block_ids.get(block)?;
+        self.heading_ys.get(&(id, rank)).copied()
+    }
+
     /// État neuf qui garde la configuration (hôtes, dossier, options), pas l'état d'affichage.
     fn fresh(self) -> State {
         State {
@@ -90,6 +100,9 @@ impl State {
             max_image_width: self.max_image_width,
             default_width: self.default_width,
             plain_link_click: self.plain_link_click,
+            heading_numbers: self.heading_numbers,
+            fold_sections: self.fold_sections,
+            numbering_start: self.numbering_start,
             search: self.search,
             inherited_vars: self.inherited_vars,
             is_sub: self.is_sub,
@@ -101,6 +114,9 @@ impl State {
 
 #[derive(Default)]
 pub(crate) struct State {
+    /// identifiant propre à cet éditeur (0 : pas encore attribué) : les ids des widgets en dépendent, pour que deux
+    /// éditeurs affichés ensemble n'aient pas les mêmes (le focus clavier est global à egui)
+    pub uid: u64,
     /// bloc dont un widget a le focus clavier
     pub focus: Option<u64>,
     /// sélection de blocs entiers (ancre, tête), indices de premier niveau
@@ -151,8 +167,11 @@ pub(crate) struct State {
     pub wiki_sel: usize,
     /// blocs dont un lien est survolé avec Cmd (rendus inertes pour que le clic n'édite pas)
     pub link_hover: std::collections::HashSet<u64>,
+    /// bloc dont le dernier appui de souris était sur un lien : seul un clic commencé sur un lien le suit (quand le bloc
+    /// prend le focus, ses marqueurs s'affichent et le texte se décale : un lien peut alors se trouver sous le pointeur)
+    pub press_link: Option<u64>,
     /// titres du document : (indice de bloc de premier niveau, niveau, texte) — pour les blocs `[TOC]`
-    pub outline: Vec<(usize, u8, String)>,
+    pub outline: Vec<md_core::OutlineEntry>,
     /// action demandée par la barre de format : (bloc, opération)
     pub fmt_req: Option<(u64, &'static str)>,
     /// dernière barre de format affichée : (bloc, rectangle)
@@ -179,6 +198,29 @@ pub(crate) struct State {
     pub default_width: Option<f32>,
     /// en lecture seule, un clic simple (sans Cmd/Ctrl) suit un lien
     pub plain_link_click: bool,
+    /// numéros de section (« 1.2 ») affichés dans la marge devant les titres
+    pub heading_numbers: bool,
+    /// sections de titres repliables (chevron dans la marge)
+    pub fold_sections: bool,
+    /// titres repliés : (id du bloc texte, rang du titre dans ce bloc)
+    pub folded_heads: std::collections::HashSet<(u64, usize)>,
+    /// la numérotation continue celle d'un document précédent (un texte découpé en morceaux), et où elle en est à la fin
+    pub numbering_start: md_core::NumberingState,
+    pub numbering_end: md_core::NumberingState,
+    /// numéro de section de chaque titre, recalculé à chaque frame
+    pub heading_nums: HashMap<(u64, usize), String>,
+    /// position écran (y) de chaque titre dessiné à cette frame
+    pub heading_ys: HashMap<(u64, usize), f32>,
+    /// l'identité de chaque bloc de premier niveau, à cette frame
+    pub block_ids: Vec<u64>,
+    /// sommaire flottant : la pastille et sa fenêtre
+    pub floating_toc: bool,
+    /// l'état du sommaire flottant (la fenêtre, les sections repliées, le dernier défilement)
+    pub toc: floating_toc::FloatingToc,
+    /// après un clic dans le sommaire flottant : le rang (dans son bloc) du titre où défiler
+    pub scroll_heading: Option<usize>,
+    /// lignes cachées d'un bloc texte (section repliée), et le titre replié qui les cache
+    pub line_hidden: HashMap<u64, Vec<Option<(u64, usize)>>>,
     pub embed: Option<Rc<dyn EmbedHost>>,
     /// fichier Markdown édité (pour les formats étendus et les chemins relatifs)
     pub doc_path: Option<std::path::PathBuf>,
@@ -271,6 +313,31 @@ pub struct Output {
     pub wikilink_clicked: Option<String>,
 }
 
+thread_local! {
+    /// l'éditeur dont les widgets sont dessinés (voir [`gid`])
+    static SALT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Id egui d'un widget de l'éditeur dessiné : propre à cet éditeur. Les blocs sont numérotés par document, donc
+/// sans cela deux éditeurs (deux onglets côte à côte) auraient les mêmes ids et le même focus.
+pub(crate) fn gid(source: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    egui::Id::new((source, SALT.with(|s| s.get())))
+}
+
+impl MarkdownEditor {
+    fn scoped<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        if self.st.uid == 0 {
+            self.st.uid = NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let previous = SALT.with(|s| s.replace(self.st.uid));
+        let result = f(self);
+        SALT.with(|s| s.set(previous));
+        result
+    }
+}
+
 pub struct MarkdownEditor {
     pub doc: Document,
     st: State,
@@ -321,7 +388,7 @@ impl MarkdownEditor {
         } else {
             self.st.base_dir.clone().unwrap_or_default().join(path)
         };
-        ctx.forget_image(&format!("file://{}", abs.display()));
+        ctx.forget_image(&media::file_uri(&abs));
         self.st.subs.clear();
         self.st.heights.clear();
         ctx.request_repaint();
@@ -410,6 +477,160 @@ impl MarkdownEditor {
     /// et le lien montre son source quand le curseur y est.
     pub fn set_plain_link_click(&mut self, on: bool) {
         self.st.plain_link_click = on;
+    }
+
+    /// Numérote les titres (« 1 », « 1.1 », « 1.1.1 »…) dans la marge, d'après leur place dans le document : le texte du
+    /// Markdown n'est pas modifié. Le niveau le plus haut du document est le niveau 1 de la numérotation.
+    pub fn set_heading_numbers(&mut self, on: bool) {
+        self.st.heading_numbers = on;
+    }
+
+    /// Rend les sections de titres repliables : un chevron dans la marge cache tout ce qui suit un titre jusqu'au titre
+    /// suivant de même niveau ou de niveau supérieur. Le texte du Markdown n'est pas modifié.
+    /// Les titres du texte avec leur position à l'écran (à la dernière frame) : le contenu du sommaire flottant, pour une
+    /// application qui le dessine elle-même (`FloatingToc::show`).
+    pub fn toc_items(&self) -> Vec<TocItem> {
+        self.st
+            .outline
+            .iter()
+            .map(|e| TocItem {
+                index: e.index,
+                depth: e.depth,
+                number: e.number.clone(),
+                text: e.text.clone(),
+                y: self
+                    .st
+                    .doc_heading_y(e.block, e.rank)
+                    .or_else(|| self.st.rects.get(e.block).map(|r| r.top()))
+                    .unwrap_or(f32::MAX),
+            })
+            .collect()
+    }
+
+    pub fn set_floating_toc(&mut self, on: bool) {
+        self.st.floating_toc = on;
+        if !on {
+            self.st.toc.close();
+        }
+    }
+
+    pub fn set_fold_sections(&mut self, on: bool) {
+        self.st.fold_sections = on;
+        if !on {
+            self.st.folded_heads.clear();
+        }
+    }
+
+    /// Colle du Markdown **comme des blocs** : le texte est lu comme un document (titres, listes, tableaux, code…) et
+    /// ses blocs sont insérés, au lieu d'être tapés dans le bloc qui a le focus. Il remplace les blocs sélectionnés ; sinon
+    /// il se place après le bloc qui a le focus (et remplace ce bloc s'il est un paragraphe vide) ; sinon à la fin. Les blocs
+    /// collés deviennent la sélection. Renvoie `false` (rien n'est fait) en lecture seule ou pour un texte vide.
+    ///
+    /// L'hôte lit lui-même le presse-papiers (par exemple l'événement `Event::Paste`) : `Output::changed` est levé à la
+    /// prochaine `show`.
+    pub fn paste_markdown(&mut self, markdown: &str) -> bool {
+        if self.st.read_only || markdown.trim().is_empty() {
+            return false;
+        }
+        let md = if markdown.ends_with('\n') { markdown.to_string() } else { format!("{markdown}\n\n") };
+        let n = self.doc.blocks.len();
+        let mut at = n;
+        if let Some((a, h)) = self.st.sel.filter(|(a, h)| *a < n && *h < n) {
+            let (lo, hi) = (a.min(h), a.max(h));
+            self.doc.delete_blocks(lo..hi + 1);
+            at = lo;
+        } else if let Some(top) = self.st.focus.and_then(|f| self.leaves().into_iter().find(|(id, _)| *id == f)).map(|(_, t)| t) {
+            let empty = self.doc.blocks.get(top).is_some_and(|b| b.kind == BlockKind::Text && b.source.trim().is_empty());
+            if empty {
+                self.doc.delete_blocks(top..top + 1);
+                at = top;
+            } else {
+                at = top + 1;
+            }
+        }
+        let k = self.doc.insert_markdown(at, &md, None);
+        let last = self.doc.blocks.len().saturating_sub(1);
+        self.st.sel = (!self.doc.blocks.is_empty()).then(|| (at.min(last), (at + k.max(1) - 1).min(last)));
+        self.st.focus = None;
+        self.source_changed = true;
+        true
+    }
+
+    /// Le plan continue celui d'un document précédent : les numéros et les rangs de titres (`folded_headings`) reprennent
+    /// où `start` en est. Pour un texte découpé en morceaux, un éditeur par morceau : `numbering_end` du précédent est le
+    /// `start` du suivant.
+    pub fn set_numbering_start(&mut self, start: NumberingState) {
+        self.st.numbering_start = start;
+    }
+
+    /// Où en est la numérotation après le dernier titre de ce document (à jour après `show`).
+    pub fn numbering_end(&self) -> NumberingState {
+        self.doc.numbered_outline_from(&self.st.numbering_start).1
+    }
+
+    /// Nombre de titres du document.
+    pub fn heading_count(&self) -> usize {
+        self.doc.blocks.iter().map(|b| b.headings.len()).sum()
+    }
+
+    /// Les sections repliées, par rang de titre dans tout le plan (voir `OutlineEntry::index`) : la liste se garde, par
+    /// exemple par note, et se redonne à `set_folded_headings`.
+    pub fn folded_headings(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self
+            .doc
+            .numbered_outline_from(&self.st.numbering_start)
+            .0
+            .into_iter()
+            .filter(|e| self.doc.blocks.get(e.block).is_some_and(|b| self.st.folded_heads.contains(&(b.id, e.rank))))
+            .map(|e| e.index)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Replie exactement les sections de ces rangs de titre (ceux qui ne sont pas dans ce document sont ignorés). Sans
+    /// effet si `set_fold_sections` n'est pas actif.
+    pub fn set_folded_headings(&mut self, indices: &[usize]) {
+        self.st.folded_heads.clear();
+        if !self.st.fold_sections {
+            return;
+        }
+        let (entries, _) = self.doc.numbered_outline_from(&self.st.numbering_start);
+        for e in entries {
+            if indices.contains(&e.index) {
+                if let Some(b) = self.doc.blocks.get(e.block) {
+                    self.st.folded_heads.insert((b.id, e.rank));
+                }
+            }
+        }
+    }
+
+    /// Replie ou déplie la section du titre de rang `heading` (parmi ceux du bloc `block` de premier niveau). Sans effet si
+    /// `set_fold_sections` n'est pas actif ou si ce titre n'existe pas.
+    pub fn fold_section(&mut self, block: usize, heading: usize, fold: bool) {
+        let Some(b) = self.doc.blocks.get(block).filter(|b| heading < b.headings.len()) else {
+            return;
+        };
+        if !self.st.fold_sections {
+            return;
+        }
+        if fold {
+            self.st.folded_heads.insert((b.id, heading));
+        } else {
+            self.st.folded_heads.remove(&(b.id, heading));
+        }
+    }
+
+    /// Replie (`true`) ou déplie (`false`) toutes les sections qui ont un titre. Sans effet si `set_fold_sections` n'est pas actif.
+    pub fn fold_all(&mut self, fold: bool) {
+        self.st.folded_heads.clear();
+        if fold && self.st.fold_sections {
+            for b in &self.doc.blocks {
+                for i in 0..b.headings.len() {
+                    self.st.folded_heads.insert((b.id, i));
+                }
+            }
+        }
     }
 
     /// Largeur maximale d'une image, en points (`None` : la colonne).
@@ -674,8 +895,11 @@ impl MarkdownEditor {
 
     /// Remplace tout le contenu (rechargement de fichier) : historique et sélection remis à zéro.
     pub fn set_markdown(&mut self, markdown: &str) {
+        // les sections repliées restent repliées (même rang de titre) quand le texte est relu
+        let folded = self.folded_headings();
         self.doc = Document::parse(markdown);
         self.st = std::mem::take(&mut self.st).fresh();
+        self.set_folded_headings(&folded);
     }
 
     /// Fait défiler jusqu'au bloc de premier niveau `idx` à la prochaine frame.
@@ -705,6 +929,10 @@ impl MarkdownEditor {
     /// Rendu statique pour l'export (PDF…) : lecture seule, sans virtualisation, à la largeur
     /// de `ui`. Renvoie la position (relative au début de `ui`) des titres et des liens.
     pub fn show_static(&mut self, ui: &mut egui::Ui) -> StaticLayout {
+        self.scoped(|e| e.show_static_scoped(ui))
+    }
+
+    fn show_static_scoped(&mut self, ui: &mut egui::Ui) -> StaticLayout {
         #[cfg(feature = "svg-text")]
         svgtext::install(ui.ctx());
         let was_ro = self.st.read_only;
@@ -782,6 +1010,10 @@ impl MarkdownEditor {
     /// Lecture seule « dans le flux » : sans zone de défilement ni virtualisation, à la largeur de `ui`,
     /// pour un viewer placé dans une page qui défile déjà. Renvoie les liens suivis.
     pub fn show_flow(&mut self, ui: &mut egui::Ui) -> Output {
+        self.scoped(|e| e.show_flow_scoped(ui))
+    }
+
+    fn show_flow_scoped(&mut self, ui: &mut egui::Ui) -> Output {
         #[cfg(feature = "svg-text")]
         svgtext::install(ui.ctx());
         let was_ro = self.st.read_only;
@@ -800,6 +1032,10 @@ impl MarkdownEditor {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Output {
+        self.scoped(|e| e.show_scoped(ui))
+    }
+
+    fn show_scoped(&mut self, ui: &mut egui::Ui) -> Output {
         #[cfg(feature = "svg-text")]
         svgtext::install(ui.ctx());
         let ctx = ui.ctx().clone();
@@ -811,6 +1047,7 @@ impl MarkdownEditor {
             return out;
         }
 
+        self.ensure_block();
         self.global_keys(&ctx, &mut out);
         self.navigation(&ctx);
         self.selection_keys(&ctx, &mut out);
@@ -823,9 +1060,20 @@ impl MarkdownEditor {
         if self.st.search.open {
             self.show_search_bar(ui, &mut out);
         }
-        egui::ScrollArea::vertical()
+        let scrolled = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| self.render_blocks(ui, true));
+        if self.st.floating_toc {
+            let items = self.toc_items();
+            let mut toc = std::mem::take(&mut self.st.toc);
+            if let Some(k) = toc.show(ui, scrolled.inner_rect, scrolled.state.offset().y, &items) {
+                if let Some(e) = self.st.outline.get(k) {
+                    self.st.scroll_to = Some(e.block);
+                    self.st.scroll_heading = Some(e.rank);
+                }
+            }
+            self.st.toc = toc;
+        }
 
         out.link_clicked = self.st.link_clicked.take();
         out.wikilink_clicked = self.st.wikilink_clicked.take();
@@ -844,6 +1092,18 @@ impl MarkdownEditor {
         out
     }
 
+    /// Un document vide n'a aucun bloc : rien où cliquer ni taper. L'éditeur lui donne une ligne vide, avec le focus (ce n'est
+    /// pas une modification : `Output::changed` n'est pas levé, et le texte tapé donnera le texte du document).
+    fn ensure_block(&mut self) {
+        if self.st.read_only || !self.doc.blocks.is_empty() {
+            return;
+        }
+        self.doc.insert_markdown(0, "\n", None);
+        if let Some(b) = self.doc.blocks.first() {
+            self.st.pending_focus = Some((b.id, 0));
+        }
+    }
+
     fn show_source(&mut self, ui: &mut egui::Ui, out: &mut Output) {
         let th = Theme::from_ui(ui);
         let hl = self.hl.clone();
@@ -858,7 +1118,7 @@ impl MarkdownEditor {
                     ui.fonts_mut(|f| f.layout_job(job))
                 };
                 let r = egui::TextEdit::multiline(buf)
-                    .id(egui::Id::new("mdsource"))
+                    .id(crate::gid("mdsource"))
                     .desired_width(f32::INFINITY)
                     .desired_rows(30)
                     .interactive(!ro)
@@ -879,6 +1139,7 @@ impl MarkdownEditor {
 
     fn render_blocks(&mut self, ui: &mut egui::Ui, virtualize: bool) {
         let th = Theme::from_ui(ui);
+        self.st.heading_ys.clear();
         let Self {
             doc,
             st,
@@ -910,12 +1171,12 @@ impl MarkdownEditor {
         } else {
             st.inherited_vars.clone().into_iter().chain(fm).collect()
         };
-        st.outline = doc
-            .outline()
-            .into_iter()
-            .map(|(i, h)| (i, h.level, h.text.clone()))
-            .collect();
+        st.outline = doc.numbered_outline_from(&st.numbering_start).0;
+        st.block_ids = doc.blocks.iter().map(|b| b.id).collect();
         let n = doc.blocks.len();
+        let hidden_blocks = sections::prepare(doc, st);
+        // marge à gauche des blocs : numéros de section et chevrons des titres
+        let gutter = sections::gutter(st);
         st.rects.resize(n, Rect::NOTHING);
         let sel = st.sel.map(|(a, h)| a.min(h)..=a.max(h));
         if n == 0 {
@@ -923,6 +1184,12 @@ impl MarkdownEditor {
         }
         for idx in 0..n {
             let b = &doc.blocks[idx];
+            if hidden_blocks.get(idx).copied().unwrap_or(false) {
+                // section repliée : le bloc n'est pas dessiné, il garde une place vide dans `rects`
+                let at = ui.next_widget_position();
+                st.rects[idx] = Rect::from_min_max(at, at);
+                continue;
+            }
             let top = ui.next_widget_position().y;
             let clip = ui.clip_rect();
             let known = st.heights.get(&b.id).copied();
@@ -954,7 +1221,7 @@ impl MarkdownEditor {
                     let column = st
                         .max_width
                         .or(st.default_width)
-                        .filter(|w| !wide && *w > 0.0 && ui.available_width() > *w + 1.0);
+                        .filter(|w| !wide && *w > 0.0 && ui.available_width() - gutter > *w + 1.0);
                     let align = st.align.unwrap_or(0.5);
                     let mut draw = |ui: &mut egui::Ui| {
                         let mut cx = blocks::Cx {
@@ -967,7 +1234,8 @@ impl MarkdownEditor {
                     };
                     let r = match column {
                         Some(w) => {
-                            let area = ui.available_rect_before_wrap();
+                            let mut area = ui.available_rect_before_wrap();
+                            area.min.x += gutter;
                             let left = area.min.x + (area.width() - w) * align;
                             let rect = Rect::from_min_max(
                                 Pos2::new(left, area.min.y),
@@ -980,6 +1248,13 @@ impl MarkdownEditor {
                             .response
                             .rect
                         }
+                        None if gutter > 0.0 => {
+                            let mut area = ui.available_rect_before_wrap();
+                            area.min.x += gutter;
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| draw(ui))
+                                .response
+                                .rect
+                        }
                         None => ui.scope(|ui| draw(ui)).response.rect,
                     };
                     st.heights.insert(b.id, r.height());
@@ -991,7 +1266,13 @@ impl MarkdownEditor {
                 ui.painter().rect_filled(rect.expand(4.0), 4.0, th.sel_fill);
             }
             if st.scroll_to == Some(idx) {
-                ui.scroll_to_rect(rect, Some(egui::Align::TOP));
+                // un titre précis du bloc (sommaire flottant) : on défile jusqu'à lui plutôt qu'au haut du bloc
+                let target = st
+                    .scroll_heading
+                    .take()
+                    .and_then(|hi| st.heading_ys.get(&(b.id, hi)).copied())
+                    .map_or(rect, |y| Rect::from_min_max(egui::pos2(rect.left(), y - 14.0), egui::pos2(rect.right(), y + 14.0)));
+                ui.scroll_to_rect(target, Some(egui::Align::TOP));
                 st.scroll_to = None;
             }
             ui.add_space(6.0);
@@ -1442,6 +1723,16 @@ fn estimate_height(b: &md_core::Block, th: &Theme, width: f32) -> f32 {
 #[cfg(test)]
 mod static_tests {
     use super::*;
+
+    #[test]
+    fn two_editors_do_not_share_widget_ids() {
+        // the blocks are numbered by document: without a salt the editors of two tabs would share the keyboard focus
+        let (mut a, mut b) = (MarkdownEditor::new("a"), MarkdownEditor::new("a"));
+        let ia = a.scoped(|_| widgets::widget_id(1));
+        let ib = b.scoped(|_| widgets::widget_id(1));
+        assert_ne!(ia, ib);
+        assert_eq!(ia, a.scoped(|_| widgets::widget_id(1)), "stable for one editor");
+    }
 
     #[test]
     fn show_static_headings_and_links() {

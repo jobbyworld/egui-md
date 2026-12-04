@@ -50,6 +50,22 @@ pub fn parse_image(source: &str) -> Option<(String, String)> {
     Some((alt, src))
 }
 
+/// Un chemin écrit toujours avec des `/`, quel que soit le système (`C:\docs\a.png` donne `C:/docs/a.png`) : les
+/// chemins qui sortent d'egui-md (URI des images, cible des inclusions) sont les mêmes partout.
+pub fn slash(p: &std::path::Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// `file://` + chemin normalisé (`file:///docs/a.png`, `file:///C:/docs/a.png`).
+pub fn file_uri(p: &std::path::Path) -> String {
+    let s = slash(p);
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
 /// URI affichable par les loaders d'egui.
 pub fn image_uri(src: &str, base: Option<&std::path::Path>) -> String {
     if src.starts_with("http://")
@@ -65,7 +81,7 @@ pub fn image_uri(src: &str, base: Option<&std::path::Path>) -> String {
     } else {
         base.map_or_else(|| p.to_path_buf(), |b| b.join(p))
     };
-    format!("file://{}", abs.display())
+    file_uri(&abs)
 }
 
 /// Affiche l'image, ou la raison précise de l'échec du chargement/décodage.
@@ -129,6 +145,9 @@ pub fn show_image(
         let (src, _) = substitute(&src, &st.vars);
         let uri = image_uri(&src, st.base_dir.as_deref());
         let w = st.max_image_width.map_or(ui.available_width(), |m| m.min(ui.available_width()));
+        // le titre de l'image devient sa source (éditable sur place) au survol
+        let title = if alt.is_empty() { format!("🖼 {src}") } else { format!("🖼 {alt} · {src}") };
+        widgets::show_title_source(ui, st, th, b, path, ed, "image", &title);
         // on interroge le loader nous-mêmes pour pouvoir dire *pourquoi* une image ne s'affiche pas
         match ui.ctx().try_load_image(&uri, egui::SizeHint::default()) {
             Err(e) => {
@@ -152,8 +171,9 @@ pub fn show_image(
                 add_image(ui, img, w, Color32::WHITE, st.overflow_scroll);
             }
         }
+    } else {
+        widgets::show_raw(ui, st, th, b, path, ed, "image");
     }
-    widgets::show_raw(ui, st, th, b, path, ed, "image");
 }
 
 // ---------------------------------------------------------------- Mermaid
@@ -372,6 +392,17 @@ pub fn substitute(
 // ---------------------------------------------------------------- Include
 
 /// `![[cible#section|alias]]` → (cible, section/bloc)
+/// Largeur et hauteur demandées par `![[a.png|200]]` ou `![[a.png|200x100]]`
+fn embed_size(source: &str) -> (Option<f32>, Option<f32>) {
+    let Some(t) = source.trim().strip_prefix("![[").and_then(|t| t.strip_suffix("]]")) else { return (None, None) };
+    let Some((_, spec)) = t.split_once('|') else { return (None, None) };
+    let spec = spec.trim();
+    match spec.split_once('x') {
+        Some((w, h)) => (w.trim().parse().ok(), h.trim().parse().ok()),
+        None => (spec.parse().ok(), None),
+    }
+}
+
 pub fn parse_include(source: &str) -> Option<(String, Option<String>)> {
     let t = source.trim().strip_prefix("![[")?.strip_suffix("]]")?;
     let t = t.split('|').next()?.trim();
@@ -447,6 +478,33 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
+            // une image `![[a.png]]`, `![[a.png|200]]`, `![[a.svg|200x100]]` (syntaxe d'Obsidian) : dessinée comme `![](a.png)`
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg") {
+                let (w, h) = embed_size(&b.source);
+                let uri = image_uri(&name, cx.st.base_dir.as_deref());
+                let room = ui.available_width();
+                // la source `![[a.png|200]]` apparaît au survol, comme celle d'une image `![](a.png)`
+                widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &format!("🖼 {name}"));
+                match ui.ctx().try_load_image(&uri, egui::SizeHint::default()) {
+                    Err(e) => {
+                        ui.label(
+                            RichText::new(format!("⚠ image non chargée ({name}) : {e}"))
+                                .small()
+                                .color(red),
+                        );
+                    }
+                    Ok(_) => {
+                        let img = egui::Image::new(uri).corner_radius(4.0).alt_text(name.clone());
+                        let img = match (w, h) {
+                            (Some(w), Some(h)) => img.fit_to_exact_size(egui::vec2(w.min(room), h)),
+                            (Some(w), None) => img.fit_to_exact_size(egui::vec2(w.min(room), 100_000.0)),
+                            _ => img.fit_to_original_size(1.0).max_size(egui::vec2(room, 560.0)),
+                        };
+                        ui.add(img);
+                    }
+                }
+                return;
+            }
             if let Some(host) = cx
                 .st
                 .embed
@@ -458,14 +516,11 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "⤷ {name}{}",
-                                what.as_ref().map(|w| format!(" › {w}")).unwrap_or_default()
-                            ))
-                            .small()
-                            .color(th.weak),
+                        let title = format!(
+                            "⤷ {name}{}",
+                            what.as_ref().map(|w| format!(" › {w}")).unwrap_or_default()
                         );
+                        widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &title);
                         let dir = cx
                             .st
                             .doc_path
@@ -477,7 +532,8 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                             Some(p.to_path_buf())
                         } else {
                             dir.map(|d| d.join(p))
-                        };
+                        }
+                        .map(|p| std::path::PathBuf::from(slash(&p)));
                         let ectx = crate::EmbedCtx {
                             target: &name,
                             ext: &ext,
@@ -488,11 +544,10 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                             vars: &cx.st.vars,
                             read_only: cx.st.read_only,
                             width: ui.available_width(),
-                            id: egui::Id::new(("mdembed", &key, b.id)),
+                            id: crate::gid(("mdembed", &key, b.id)),
                         };
                         host.show(ui, &ectx);
                     });
-                widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
                 return;
             }
         }
@@ -510,7 +565,7 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     "⤷ {name}{}",
                     what.as_ref().map(|w| format!(" › {w}")).unwrap_or_default()
                 );
-                ui.label(RichText::new(title).small().color(th.weak));
+                widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &title);
                 if !missing.is_empty() {
                     let list = missing
                         .iter()
@@ -534,6 +589,8 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     );
                     return;
                 };
+                // ni le front matter ni les propriétés d'une note incluse : seulement son corps
+                let text = md_core::frontmatter::split(&text).1.to_string();
                 let content = match &what {
                     Some(w) => match extract(&text, w) {
                         Some(c) => c,
@@ -586,13 +643,28 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     cx.st.link_clicked = Some(l);
                 }
             });
+    } else {
+        widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
     }
-    widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_included_note_has_no_front_matter() {
+        let (front, body) = md_core::frontmatter::split("---\ntitle: x\n---\n# T\ntexte\n");
+        assert_eq!(front, "---\ntitle: x\n---\n");
+        assert_eq!(body, "# T\ntexte\n");
+    }
+
+    #[test]
+    fn embed_size_reads_width_and_height() {
+        assert_eq!(embed_size("![[a.png]]"), (None, None));
+        assert_eq!(embed_size("![[a.png|200]]"), (Some(200.0), None));
+        assert_eq!(embed_size("![[a.png|200x100]]"), (Some(200.0), Some(100.0)));
+    }
 
     #[test]
     fn image_parse() {

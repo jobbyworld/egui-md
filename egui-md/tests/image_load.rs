@@ -4,7 +4,7 @@ use std::time::Duration;
 #[test]
 fn logo_svg_loads() {
     let ctx = egui::Context::default();
-    let uri = format!("file://{}/examples/logo.svg", env!("CARGO_MANIFEST_DIR"));
+    let uri = format!("file:///{}/examples/logo.svg", env!("CARGO_MANIFEST_DIR").replace('\\', "/"));
     let mut last = String::new();
     for _ in 0..50 {
         let mut out = ctx.run_ui(Default::default(), |ui| {

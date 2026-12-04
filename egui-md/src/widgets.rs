@@ -9,7 +9,7 @@ use egui::{Align, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, TextEdit, 
 use md_core::{Block, BlockKind};
 
 pub fn widget_id(block_id: u64) -> Id {
-    Id::new(("mdblk", block_id))
+    crate::gid(("mdblk", block_id))
 }
 
 fn trailing_newlines(s: &str) -> usize {
@@ -46,12 +46,21 @@ fn finish(
     if let Some(r) = out.cursor_range {
         let line = text::line_of(out.galley.job.text.as_str(), r.primary.index.0);
         st.caret_line.insert(b.id, line);
+        // le curseur est entré dans une section repliée (flèches, recherche) : elle se déplie
+        if out.response.has_focus() {
+            crate::sections::reveal(st, b.id, line);
+        }
         if jumped || out.response.has_focus() && out.response.changed() {
             let rc = out.galley.pos_from_cursor(r.primary);
             let rect = Rect::from_min_size(out.galley_pos + rc.min.to_vec2(), rc.size())
                 .expand2(Vec2::new(0.0, 24.0));
             ui.scroll_to_rect(rect, None);
         }
+    }
+    // le bloc n'a plus le focus : sa ligne « active » (marqueurs `#`, `>`, `**` visibles) ne l'est plus. Sans cela la
+    // dernière ligne du curseur restait dessinée en édition tant que le bloc n'était pas relu.
+    if out.cursor_range.is_none() && !out.response.has_focus() {
+        st.caret_line.remove(&b.id);
     }
     let _ = id;
     st.galleys.insert(b.id, out.galley.clone());
@@ -252,7 +261,7 @@ pub fn show_text(
                         i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                         i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
                         i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                            || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                            || (!i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)),
                     )
                 });
                 let n = a.items.len();
@@ -274,8 +283,10 @@ pub fn show_text(
 
     let caret_line = st.caret_line.get(&b.id).copied();
     let width = ui.available_width();
+    // lignes cachées par une section repliée
+    let hidden: Option<Vec<bool>> = st.line_hidden.get(&b.id).map(|m| m.iter().map(|x| x.is_some()).collect());
     let mut layouter = |ui: &Ui, s: &dyn egui::TextBuffer, w: f32| {
-        text::layout(ui, s.as_str(), w, caret_line, th, lead_task)
+        text::layout(ui, s.as_str(), w, caret_line, th, lead_task, hidden.as_deref())
     };
     let out = TextEdit::multiline(&mut buf)
         .id(id)
@@ -290,6 +301,7 @@ pub fn show_text(
 
     // décorations : cases, règles, barres de citation
     let gpos = out.galley_pos;
+    crate::sections::decorate(ui, st, th, b, &out.galley, gpos, &buf);
     let mut clicked_task = None;
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let click = out.response.clicked()
@@ -370,6 +382,10 @@ pub fn show_text(
     let follows = cmd || !ro || st.plain_link_click;
     let mut over_link = false;
     if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
+        // un nouvel appui : on ne sait pas encore s'il est sur un lien
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            st.press_link = None;
+        }
         let c = out.galley.cursor_from_pos(pp - gpos).index.0;
         let url = text::links(&buf)
             .into_iter()
@@ -398,7 +414,11 @@ pub fn show_text(
             if follows && !(caret_in && !cmd) {
                 over_link = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                if click || ui.input(|i| i.pointer.primary_clicked()) {
+                if ui.input(|i| i.pointer.primary_pressed()) {
+                    st.press_link = Some(b.id);
+                }
+                if (click || ui.input(|i| i.pointer.primary_clicked())) && st.press_link == Some(b.id) {
+                    st.press_link = None;
                     if is_url {
                         st.link_clicked = Some(target);
                     } else {
@@ -498,7 +518,9 @@ pub fn show_text(
     }
 
     // au survol d'un lien avec Cmd : le prochain frame rend le texte inerte (le clic ne déplace pas le curseur)
-    if over_link {
+    // (un bloc qui a le focus reste interactif : le rendre inerte lui ferait perdre le focus dès que le pointeur passe sur
+    // un lien, par exemple quand l'affichage des marqueurs décale le texte sous la souris)
+    if over_link && !out.response.has_focus() {
         st.link_hover.insert(b.id);
     } else {
         st.link_hover.remove(&b.id);
@@ -572,7 +594,7 @@ pub fn show_code(
     };
     let ctx = ui.ctx().clone();
     let id = widget_id(b.id);
-    let lang_id = Id::new(("mdlang", b.id));
+    let lang_id = crate::gid(("mdlang", b.id));
     let start = parts.body_start();
     let body_len = parts.body.chars().count();
     let mut body = parts.body.clone();
@@ -692,6 +714,58 @@ pub fn show_raw(
     ed: &mut Option<Edit>,
     label: &str,
 ) {
+    show_raw_inner(ui, st, th, b, path, ed, label, false)
+}
+
+/// Le titre d'un bloc rendu (inclusion, `[TOC]`) : une ligne grise qui, au survol (ou avec le focus), devient la source
+/// du bloc, éditable sur place.
+#[allow(clippy::too_many_arguments)]
+pub fn show_title_source(
+    ui: &mut Ui,
+    st: &mut State,
+    th: &Theme,
+    b: &Block,
+    path: &[usize],
+    ed: &mut Option<Edit>,
+    label: &str,
+    title: &str,
+) {
+    if st.export {
+        return;
+    }
+    // un bloc en lecture seule (le sous-bloc d'une inclusion, un document affiché sans édition) n'a pas de source à
+    // montrer au survol : le titre reste un titre
+    if st.read_only {
+        ui.label(egui::RichText::new(title).small().color(th.weak));
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let key = crate::gid(("title-source-zone", b.id));
+    let zone: Option<egui::Rect> = ctx.data(|d| d.get_temp(key));
+    let focused = ctx.memory(|m| m.has_focus(widget_id(b.id)));
+    let pending = st.pending_focus.is_some_and(|(i, _)| i == b.id);
+    let hovered = zone.is_some_and(|z| ctx.pointer_hover_pos().is_some_and(|p| z.contains(p)));
+    let width = ui.available_width();
+    let rect = if focused || pending || hovered {
+        ui.scope(|ui| show_raw_inner(ui, st, th, b, path, ed, label, true)).response.rect
+    } else {
+        ui.label(egui::RichText::new(title).small().color(th.weak)).rect
+    };
+    ctx.data_mut(|d| d.insert_temp(key, egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height().max(14.0)))));
+}
+
+/// Le corps de `show_raw`; `inline`: la ligne seule, sans cadre (dans le cadre d'un rendu).
+#[allow(clippy::too_many_arguments)]
+fn show_raw_inner(
+    ui: &mut Ui,
+    st: &mut State,
+    th: &Theme,
+    b: &Block,
+    path: &[usize],
+    ed: &mut Option<Edit>,
+    label: &str,
+    inline: bool,
+) {
     if st.export && matches!(label, "image" | "inclusion" | "toc") {
         return;
     }
@@ -706,11 +780,10 @@ pub fn show_raw(
     let mut buf = core.to_string();
     let mut jumped = false;
     let mut out_opt = None;
-    egui::Frame::new()
-        .stroke(Stroke::new(1.0, th.weak.gamma_multiply(0.5)))
-        .corner_radius(6.0)
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
+    // la source d'une inclusion ou d'une [TOC] tient sur une ligne : pas d'étiquette, une marge réduite
+    let compact = matches!(label, "inclusion" | "toc");
+    let mut body = |ui: &mut Ui| {
+        if !compact && !inline {
             ui.label(
                 egui::RichText::new(if label.is_empty() {
                     kind_label(&b.kind)
@@ -720,19 +793,29 @@ pub fn show_raw(
                 .small()
                 .color(th.weak),
             );
-            jumped = apply_pending(ui, st, b.id, id, |c| c.min(core_len));
-            let out = TextEdit::multiline(&mut buf)
-                .id(id)
-                .font(th.mono.clone())
-                .desired_width(ui.available_width())
-                .desired_rows(1)
-                .lock_focus(true)
-                .interactive(!ro)
-                .frame(egui::Frame::NONE)
-                .show(ui);
-            crate::a11y::label(ui.ctx(), id, &format!("Source du bloc {label}"));
-            out_opt = Some(out);
-        });
+        }
+        jumped = apply_pending(ui, st, b.id, id, |c| c.min(core_len));
+        let out = TextEdit::multiline(&mut buf)
+            .id(id)
+            .font(th.mono.clone())
+            .desired_width(ui.available_width())
+            .desired_rows(1)
+            .lock_focus(true)
+            .interactive(!ro)
+            .frame(egui::Frame::NONE)
+            .show(ui);
+        crate::a11y::label(ui.ctx(), id, &format!("Source du bloc {label}"));
+        out_opt = Some(out);
+    };
+    if inline {
+        body(ui);
+    } else {
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, th.weak.gamma_multiply(0.5)))
+            .corner_radius(6.0)
+            .inner_margin(if compact { egui::Margin::symmetric(8, 2) } else { egui::Margin::same(8) })
+            .show(ui, body);
+    }
     let out = out_opt.unwrap();
     finish(ui, st, b, id, &out, jumped);
     if buf != core {
