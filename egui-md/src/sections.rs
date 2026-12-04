@@ -215,6 +215,56 @@ mod tests {
         assert!(st.line_hidden.is_empty());
     }
 
+    #[test]
+    fn pasted_markdown_becomes_blocks_after_the_focused_block_or_replaces_the_selection() {
+        let mut ed = MarkdownEditor::new("# A\n\n```\nx\n```\n\nfin\n");
+        let before = ed.doc.blocks.len();
+        assert!(ed.paste_markdown("## B\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"));
+        // at the end (nothing has the focus): a heading and a table were added, not typed into a block
+        assert!(ed.doc.blocks.len() > before);
+        assert!(ed.doc.blocks.iter().any(|b| b.kind == BlockKind::Table));
+        assert!(ed.to_markdown().ends_with("| 1 | 2 |\n"), "{:?}", ed.to_markdown());
+        assert!(ed.st.sel.is_some(), "the pasted blocks are selected");
+        // the selection is replaced by the next paste
+        assert!(ed.paste_markdown("remplace\n"));
+        assert!(!ed.to_markdown().contains("| 1 | 2 |"));
+        assert!(ed.to_markdown().contains("remplace"));
+        // nothing for an empty text or a read only viewer
+        assert!(!ed.paste_markdown("   \n"));
+        ed.set_read_only(true);
+        assert!(!ed.paste_markdown("x"));
+    }
+
+    /// Un bloc qui perd le focus oublie sa ligne « active » : ses marqueurs (`#`…) ne restent pas affichés
+    #[test]
+    fn a_block_that_loses_the_focus_forgets_its_active_line() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 300.0)).allow_missing_glyphs().build_ui_state(
+            |ui, ed: &mut MarkdownEditor| {
+                ed.show(ui);
+            },
+            MarkdownEditor::new("# Titre\n\n```\ncode\n```\n\nsuite\n"),
+        );
+        h.run();
+        let rects = h.get_all_by_label("Texte").map(|n| n.rect()).collect::<Vec<_>>();
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        let click = |h: &mut Harness<'_, MarkdownEditor>, at: Pos2| {
+            h.hover_at(at);
+            h.run();
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            h.run();
+            h.run();
+        };
+        let heading = h.state().doc.blocks[0].id;
+        click(&mut h, rects[0].center());
+        assert!(h.state().st.caret_line.contains_key(&heading), "the heading has the caret");
+        click(&mut h, rects[1].center());
+        h.run();
+        assert!(!h.state().st.caret_line.contains_key(&heading), "the heading lost the focus: {:?}", h.state().st.caret_line);
+    }
+
     fn run(ed: &mut MarkdownEditor) -> crate::Output {
         let ctx = egui::Context::default();
         let mut out = crate::Output::default();

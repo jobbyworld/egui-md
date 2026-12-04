@@ -181,6 +181,9 @@ struct App {
     menu: Option<(egui::Pos2, Option<egui::Id>)>,
     /// action du menu à jouer au début de la frame suivante (l'éditeur a alors retrouvé le focus)
     pending: Option<egui::Event>,
+    /// « Coller du markdown » demandé : le texte du presse-papiers arrive (événement `Paste`) à la frame suivante, il est
+    /// alors collé comme des blocs et n'est pas donné au champ de texte
+    paste_markdown: u8,
 }
 
 /// Les fins de ligne finales ne comptent pas pour savoir si l'éditeur et le champ de code diffèrent
@@ -197,6 +200,17 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         egui_extras::install_image_loaders(&ctx);
+        if self.paste_markdown > 0 {
+            let text = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None }));
+            if let Some(text) = text {
+                // le texte est du Markdown : ses blocs sont insérés, le champ de texte ne le reçoit pas
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+                self.status = if self.ed.paste_markdown(&text) { "markdown collé".into() } else { "rien à coller".into() };
+                self.paste_markdown = 0;
+            } else {
+                self.paste_markdown -= 1;
+            }
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
             if let Some(p) = &self.path {
                 self.status = match std::fs::write(p, self.ed.to_markdown()) {
@@ -204,6 +218,10 @@ impl eframe::App for App {
                     Err(e) => format!("erreur : {e}"),
                 };
             }
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::V)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            self.paste_markdown = 30;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Slash)) {
             self.ed.set_source_mode(!self.ed.is_source_mode());
@@ -338,6 +356,7 @@ impl App {
         let mut action: Option<egui::Event> = None;
         let mut close = false;
         let mut select_all = false;
+        let mut md_paste = false;
         let area = egui::Area::new(egui::Id::new("demo-context-menu")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_min_width(170.0);
@@ -351,6 +370,12 @@ impl App {
                 if ui.add(egui::Button::new("Coller").shortcut_text("Ctrl+V").frame(false)).clicked() {
                     // le texte du presse-papiers est donné par le système à la frame suivante
                     ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    close = true;
+                }
+                if ui.add(egui::Button::new("Coller du markdown").shortcut_text("Ctrl+Maj+V").frame(false)).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    self.paste_markdown = 30;
+                    md_paste = true;
                     close = true;
                 }
                 ui.separator();
@@ -376,7 +401,8 @@ impl App {
             });
         }
         if close {
-            if let Some(id) = focus {
+            // le Markdown collé est inséré en blocs : le champ de texte ne doit pas le recevoir, il ne retrouve pas le focus
+            if let Some(id) = focus.filter(|_| !md_paste) {
                 ctx.memory_mut(|m| m.request_focus(id));
             }
             self.menu = None;
@@ -435,6 +461,7 @@ fn main() -> eframe::Result {
                 code_synced: String::new(),
                 menu: None,
                 pending: None,
+                paste_markdown: 0,
                 scroll: false,
             }))
         }),

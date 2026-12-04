@@ -57,6 +57,11 @@ fn finish(
             ui.scroll_to_rect(rect, None);
         }
     }
+    // le bloc n'a plus le focus : sa ligne « active » (marqueurs `#`, `>`, `**` visibles) ne l'est plus. Sans cela la
+    // dernière ligne du curseur restait dessinée en édition tant que le bloc n'était pas relu.
+    if out.cursor_range.is_none() && !out.response.has_focus() {
+        st.caret_line.remove(&b.id);
+    }
     let _ = id;
     st.galleys.insert(b.id, out.galley.clone());
     st.gpos.insert(b.id, out.galley_pos);

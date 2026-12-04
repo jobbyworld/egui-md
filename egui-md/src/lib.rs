@@ -440,6 +440,41 @@ impl MarkdownEditor {
         }
     }
 
+    /// Colle du Markdown **comme des blocs** : le texte est lu comme un document (titres, listes, tableaux, code…) et
+    /// ses blocs sont insérés, au lieu d'être tapés dans le bloc qui a le focus. Il remplace les blocs sélectionnés ; sinon
+    /// il se place après le bloc qui a le focus (et remplace ce bloc s'il est un paragraphe vide) ; sinon à la fin. Les blocs
+    /// collés deviennent la sélection. Renvoie `false` (rien n'est fait) en lecture seule ou pour un texte vide.
+    ///
+    /// L'hôte lit lui-même le presse-papiers (par exemple l'événement `Event::Paste`) : `Output::changed` est levé à la
+    /// prochaine `show`.
+    pub fn paste_markdown(&mut self, markdown: &str) -> bool {
+        if self.st.read_only || markdown.trim().is_empty() {
+            return false;
+        }
+        let md = if markdown.ends_with('\n') { markdown.to_string() } else { format!("{markdown}\n\n") };
+        let n = self.doc.blocks.len();
+        let mut at = n;
+        if let Some((a, h)) = self.st.sel.filter(|(a, h)| *a < n && *h < n) {
+            let (lo, hi) = (a.min(h), a.max(h));
+            self.doc.delete_blocks(lo..hi + 1);
+            at = lo;
+        } else if let Some(top) = self.st.focus.and_then(|f| self.leaves().into_iter().find(|(id, _)| *id == f)).map(|(_, t)| t) {
+            let empty = self.doc.blocks.get(top).is_some_and(|b| b.kind == BlockKind::Text && b.source.trim().is_empty());
+            if empty {
+                self.doc.delete_blocks(top..top + 1);
+                at = top;
+            } else {
+                at = top + 1;
+            }
+        }
+        let k = self.doc.insert_markdown(at, &md, None);
+        let last = self.doc.blocks.len().saturating_sub(1);
+        self.st.sel = (!self.doc.blocks.is_empty()).then(|| (at.min(last), (at + k.max(1) - 1).min(last)));
+        self.st.focus = None;
+        self.source_changed = true;
+        true
+    }
+
     /// Replie ou déplie la section du titre de rang `heading` (parmi ceux du bloc `block` de premier niveau). Sans effet si
     /// `set_fold_sections` n'est pas actif ou si ce titre n'existe pas.
     pub fn fold_section(&mut self, block: usize, heading: usize, fold: bool) {
@@ -907,8 +942,7 @@ impl MarkdownEditor {
         if self.st.read_only || !self.doc.blocks.is_empty() {
             return;
         }
-        self.doc.insert_markdown(0, "
-", None);
+        self.doc.insert_markdown(0, "\n", None);
         if let Some(b) = self.doc.blocks.first() {
             self.st.pending_focus = Some((b.id, 0));
         }
