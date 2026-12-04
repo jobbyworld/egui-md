@@ -483,6 +483,8 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                 let (w, h) = embed_size(&b.source);
                 let uri = image_uri(&name, cx.st.base_dir.as_deref());
                 let room = ui.available_width();
+                // la source `![[a.png|200]]` apparaît au survol, comme celle d'une image `![](a.png)`
+                widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &format!("🖼 {name}"));
                 match ui.ctx().try_load_image(&uri, egui::SizeHint::default()) {
                     Err(e) => {
                         ui.label(
@@ -501,7 +503,6 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                         ui.add(img);
                     }
                 }
-                widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
                 return;
             }
             if let Some(host) = cx
