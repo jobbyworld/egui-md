@@ -589,6 +589,8 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     );
                     return;
                 };
+                // ni le front matter ni les propriétés d'une note incluse : seulement son corps
+                let text = md_core::frontmatter::split(&text).1.to_string();
                 let content = match &what {
                     Some(w) => match extract(&text, w) {
                         Some(c) => c,
@@ -649,6 +651,13 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_included_note_has_no_front_matter() {
+        let (front, body) = md_core::frontmatter::split("---\ntitle: x\n---\n# T\ntexte\n");
+        assert_eq!(front, "---\ntitle: x\n---\n");
+        assert_eq!(body, "# T\ntexte\n");
+    }
 
     #[test]
     fn embed_size_reads_width_and_height() {
