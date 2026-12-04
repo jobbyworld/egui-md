@@ -392,6 +392,17 @@ pub fn substitute(
 // ---------------------------------------------------------------- Include
 
 /// `![[cible#section|alias]]` → (cible, section/bloc)
+/// Largeur et hauteur demandées par `![[a.png|200]]` ou `![[a.png|200x100]]`
+fn embed_size(source: &str) -> (Option<f32>, Option<f32>) {
+    let Some(t) = source.trim().strip_prefix("![[").and_then(|t| t.strip_suffix("]]")) else { return (None, None) };
+    let Some((_, spec)) = t.split_once('|') else { return (None, None) };
+    let spec = spec.trim();
+    match spec.split_once('x') {
+        Some((w, h)) => (w.trim().parse().ok(), h.trim().parse().ok()),
+        None => (spec.parse().ok(), None),
+    }
+}
+
 pub fn parse_include(source: &str) -> Option<(String, Option<String>)> {
     let t = source.trim().strip_prefix("![[")?.strip_suffix("]]")?;
     let t = t.split('|').next()?.trim();
@@ -467,6 +478,32 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
+            // une image `![[a.png]]`, `![[a.png|200]]`, `![[a.svg|200x100]]` (syntaxe d'Obsidian) : dessinée comme `![](a.png)`
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg") {
+                let (w, h) = embed_size(&b.source);
+                let uri = image_uri(&name, cx.st.base_dir.as_deref());
+                let room = ui.available_width();
+                match ui.ctx().try_load_image(&uri, egui::SizeHint::default()) {
+                    Err(e) => {
+                        ui.label(
+                            RichText::new(format!("⚠ image non chargée ({name}) : {e}"))
+                                .small()
+                                .color(red),
+                        );
+                    }
+                    Ok(_) => {
+                        let img = egui::Image::new(uri).corner_radius(4.0).alt_text(name.clone());
+                        let img = match (w, h) {
+                            (Some(w), Some(h)) => img.fit_to_exact_size(egui::vec2(w.min(room), h)),
+                            (Some(w), None) => img.fit_to_exact_size(egui::vec2(w.min(room), 100_000.0)),
+                            _ => img.fit_to_original_size(1.0).max_size(egui::vec2(room, 560.0)),
+                        };
+                        ui.add(img);
+                    }
+                }
+                widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
+                return;
+            }
             if let Some(host) = cx
                 .st
                 .embed
@@ -611,6 +648,13 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embed_size_reads_width_and_height() {
+        assert_eq!(embed_size("![[a.png]]"), (None, None));
+        assert_eq!(embed_size("![[a.png|200]]"), (Some(200.0), None));
+        assert_eq!(embed_size("![[a.png|200x100]]"), (Some(200.0), Some(100.0)));
+    }
 
     #[test]
     fn image_parse() {
