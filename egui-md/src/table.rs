@@ -271,7 +271,14 @@ pub fn show_table(
         st.cell_pos.insert(b.id, (r, c));
         let k = |m: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(m, key));
         let go = |st: &mut State, r: usize, c: usize| st.cell_focus = Some(cell_id(b.id, r, c));
-        if k(Modifiers::NONE, Key::Tab) {
+        // Maj+Tab d'abord : `consume_key(NONE, Tab)` accepte aussi une Tab avec Maj (le motif sans Maj n'en exige pas)
+        if k(Modifiers::SHIFT, Key::Tab) {
+            if c > 0 {
+                go(st, r, c - 1);
+            } else if r > 0 {
+                go(st, r - 1, nc - 1);
+            }
+        } else if k(Modifiers::NONE, Key::Tab) {
             if c + 1 < nc {
                 go(st, r, c + 1);
             } else if r + 1 < nr {
@@ -279,12 +286,6 @@ pub fn show_table(
             } else {
                 t.add_row(t.rows.len());
                 go(st, nr, 0);
-            }
-        } else if k(Modifiers::SHIFT, Key::Tab) {
-            if c > 0 {
-                go(st, r, c - 1);
-            } else if r > 0 {
-                go(st, r - 1, nc - 1);
             }
         } else if k(Modifiers::NONE, Key::Enter) || k(Modifiers::NONE, Key::ArrowDown) {
             if r + 1 < nr {

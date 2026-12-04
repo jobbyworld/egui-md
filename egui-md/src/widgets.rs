@@ -261,7 +261,7 @@ pub fn show_text(
                         i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                         i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
                         i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
-                            || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                            || (!i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)),
                     )
                 });
                 let n = a.items.len();
