@@ -81,7 +81,7 @@ impl FloatingToc {
         let mut clicked_pill = false;
         let open = self.open;
         Area::new(Id::new("md-floating-toc-pill"))
-            .order(Order::Foreground)
+            .order(Order::Middle)
             .fixed_pos(pill.min)
             .show(ui.ctx(), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::click());
@@ -120,7 +120,7 @@ impl FloatingToc {
         });
         let mut jump = None;
         let win = Area::new(Id::new("md-floating-toc"))
-            .order(Order::Foreground)
+            .order(Order::Middle)
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(Pos2::new(pill.right(), pill.bottom() + 6.0))
             .show(ui.ctx(), |ui| {
