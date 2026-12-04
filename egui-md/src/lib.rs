@@ -15,6 +15,7 @@ mod media;
 mod props;
 mod search;
 mod floating_toc;
+pub use floating_toc::{FloatingToc, TocItem};
 mod sections;
 #[cfg(feature = "svg-text")]
 mod svgtext;
@@ -211,11 +212,8 @@ pub(crate) struct State {
     pub block_ids: Vec<u64>,
     /// sommaire flottant : la pastille et sa fenêtre
     pub floating_toc: bool,
-    pub toc_open: bool,
-    pub toc_last_offset: f32,
-    pub toc_last_scroll: f64,
-    /// titres (rang dans le plan) dont les sous-titres sont repliés dans le sommaire flottant
-    pub toc_collapsed: std::collections::HashSet<usize>,
+    /// l'état du sommaire flottant (la fenêtre, les sections repliées, le dernier défilement)
+    pub toc: floating_toc::FloatingToc,
     /// après un clic dans le sommaire flottant : le rang (dans son bloc) du titre où défiler
     pub scroll_heading: Option<usize>,
     /// lignes cachées d'un bloc texte (section repliée), et le titre replié qui les cache
@@ -461,10 +459,30 @@ impl MarkdownEditor {
 
     /// Rend les sections de titres repliables : un chevron dans la marge cache tout ce qui suit un titre jusqu'au titre
     /// suivant de même niveau ou de niveau supérieur. Le texte du Markdown n'est pas modifié.
+    /// Les titres du texte avec leur position à l'écran (à la dernière frame) : le contenu du sommaire flottant, pour une
+    /// application qui le dessine elle-même (`FloatingToc::show`).
+    pub fn toc_items(&self) -> Vec<TocItem> {
+        self.st
+            .outline
+            .iter()
+            .map(|e| TocItem {
+                index: e.index,
+                depth: e.depth,
+                number: e.number.clone(),
+                text: e.text.clone(),
+                y: self
+                    .st
+                    .doc_heading_y(e.block, e.rank)
+                    .or_else(|| self.st.rects.get(e.block).map(|r| r.top()))
+                    .unwrap_or(f32::MAX),
+            })
+            .collect()
+    }
+
     pub fn set_floating_toc(&mut self, on: bool) {
         self.st.floating_toc = on;
         if !on {
-            self.st.toc_open = false;
+            self.st.toc.close();
         }
     }
 
@@ -1006,7 +1024,15 @@ impl MarkdownEditor {
             .auto_shrink([false, false])
             .show(ui, |ui| self.render_blocks(ui, true));
         if self.st.floating_toc {
-            floating_toc::show(ui, &mut self.st, scrolled.inner_rect, scrolled.state.offset().y);
+            let items = self.toc_items();
+            let mut toc = std::mem::take(&mut self.st.toc);
+            if let Some(k) = toc.show(ui, scrolled.inner_rect, scrolled.state.offset().y, &items) {
+                if let Some(e) = self.st.outline.get(k) {
+                    self.st.scroll_to = Some(e.block);
+                    self.st.scroll_heading = Some(e.rank);
+                }
+            }
+            self.st.toc = toc;
         }
 
         out.link_clicked = self.st.link_clicked.take();
