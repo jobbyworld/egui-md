@@ -114,6 +114,9 @@ impl State {
 
 #[derive(Default)]
 pub(crate) struct State {
+    /// identifiant propre à cet éditeur (0 : pas encore attribué) : les ids des widgets en dépendent, pour que deux
+    /// éditeurs affichés ensemble n'aient pas les mêmes (le focus clavier est global à egui)
+    pub uid: u64,
     /// bloc dont un widget a le focus clavier
     pub focus: Option<u64>,
     /// sélection de blocs entiers (ancre, tête), indices de premier niveau
@@ -308,6 +311,31 @@ pub struct Output {
     pub link_clicked: Option<String>,
     /// wikilink suivi par un clic : `cible` ou `cible#section`
     pub wikilink_clicked: Option<String>,
+}
+
+thread_local! {
+    /// l'éditeur dont les widgets sont dessinés (voir [`gid`])
+    static SALT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Id egui d'un widget de l'éditeur dessiné : propre à cet éditeur. Les blocs sont numérotés par document, donc
+/// sans cela deux éditeurs (deux onglets côte à côte) auraient les mêmes ids et le même focus.
+pub(crate) fn gid(source: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    egui::Id::new((source, SALT.with(|s| s.get())))
+}
+
+impl MarkdownEditor {
+    fn scoped<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        if self.st.uid == 0 {
+            self.st.uid = NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let previous = SALT.with(|s| s.replace(self.st.uid));
+        let result = f(self);
+        SALT.with(|s| s.set(previous));
+        result
+    }
 }
 
 pub struct MarkdownEditor {
@@ -901,6 +929,10 @@ impl MarkdownEditor {
     /// Rendu statique pour l'export (PDF…) : lecture seule, sans virtualisation, à la largeur
     /// de `ui`. Renvoie la position (relative au début de `ui`) des titres et des liens.
     pub fn show_static(&mut self, ui: &mut egui::Ui) -> StaticLayout {
+        self.scoped(|e| e.show_static_scoped(ui))
+    }
+
+    fn show_static_scoped(&mut self, ui: &mut egui::Ui) -> StaticLayout {
         #[cfg(feature = "svg-text")]
         svgtext::install(ui.ctx());
         let was_ro = self.st.read_only;
@@ -978,6 +1010,10 @@ impl MarkdownEditor {
     /// Lecture seule « dans le flux » : sans zone de défilement ni virtualisation, à la largeur de `ui`,
     /// pour un viewer placé dans une page qui défile déjà. Renvoie les liens suivis.
     pub fn show_flow(&mut self, ui: &mut egui::Ui) -> Output {
+        self.scoped(|e| e.show_flow_scoped(ui))
+    }
+
+    fn show_flow_scoped(&mut self, ui: &mut egui::Ui) -> Output {
         #[cfg(feature = "svg-text")]
         svgtext::install(ui.ctx());
         let was_ro = self.st.read_only;
@@ -996,6 +1032,10 @@ impl MarkdownEditor {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Output {
+        self.scoped(|e| e.show_scoped(ui))
+    }
+
+    fn show_scoped(&mut self, ui: &mut egui::Ui) -> Output {
         #[cfg(feature = "svg-text")]
         svgtext::install(ui.ctx());
         let ctx = ui.ctx().clone();
@@ -1078,7 +1118,7 @@ impl MarkdownEditor {
                     ui.fonts_mut(|f| f.layout_job(job))
                 };
                 let r = egui::TextEdit::multiline(buf)
-                    .id(egui::Id::new("mdsource"))
+                    .id(crate::gid("mdsource"))
                     .desired_width(f32::INFINITY)
                     .desired_rows(30)
                     .interactive(!ro)
@@ -1683,6 +1723,16 @@ fn estimate_height(b: &md_core::Block, th: &Theme, width: f32) -> f32 {
 #[cfg(test)]
 mod static_tests {
     use super::*;
+
+    #[test]
+    fn two_editors_do_not_share_widget_ids() {
+        // the blocks are numbered by document: without a salt the editors of two tabs would share the keyboard focus
+        let (mut a, mut b) = (MarkdownEditor::new("a"), MarkdownEditor::new("a"));
+        let ia = a.scoped(|_| widgets::widget_id(1));
+        let ib = b.scoped(|_| widgets::widget_id(1));
+        assert_ne!(ia, ib);
+        assert_eq!(ia, a.scoped(|_| widgets::widget_id(1)), "stable for one editor");
+    }
 
     #[test]
     fn show_static_headings_and_links() {

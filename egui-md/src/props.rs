@@ -583,7 +583,7 @@ pub fn show_frontmatter(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
             let full = ui.available_width();
             let val_w = (full - key_w - del_w - 2.0 * gap).max(140.0);
             for (i, e) in parsed.entries.iter().enumerate() {
-                let pid = Id::new(("mdprop", b.id, i));
+                let pid = crate::gid(("mdprop", b.id, i));
                 ui.horizontal_top(|ui| {
                     // nom (renommage validé à la perte du focus)
                     ui.allocate_ui(egui::vec2(key_w, 0.0), |ui| {
@@ -705,7 +705,7 @@ fn add_row(
     parsed: &fm::Frontmatter,
     edits: &mut Vec<FmEdit>,
 ) {
-    let id = Id::new(("mdprop-add", b.id));
+    let id = crate::gid(("mdprop-add", b.id));
     let mut buf: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
     let _ = st;
     ui.horizontal_wrapped(|ui| {

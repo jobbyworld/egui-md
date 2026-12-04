@@ -506,7 +506,7 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                             vars: &cx.st.vars,
                             read_only: cx.st.read_only,
                             width: ui.available_width(),
-                            id: egui::Id::new(("mdembed", &key, b.id)),
+                            id: crate::gid(("mdembed", &key, b.id)),
                         };
                         host.show(ui, &ectx);
                     });

@@ -227,7 +227,7 @@ fn orig_cell(t: &Table, r: usize, c: usize) -> &str {
 }
 
 fn cell_id(bid: u64, r: usize, c: usize) -> Id {
-    Id::new(("mdcell", bid, r, c))
+    crate::gid(("mdcell", bid, r, c))
 }
 
 pub fn show_table(

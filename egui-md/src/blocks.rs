@@ -223,7 +223,7 @@ fn show_callout(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &mut Vec<usize>, ty: 
                     cx.st.folded.insert(b.id, !folded);
                 }
                 let mut t = title.clone();
-                let id = Id::new(("mdtitle", b.id));
+                let id = crate::gid(("mdtitle", b.id));
                 let tr = TextEdit::singleline(&mut t)
                     .id(id)
                     .hint_text(label)

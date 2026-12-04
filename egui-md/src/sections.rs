@@ -106,7 +106,7 @@ pub fn decorate(ui: &mut Ui, st: &mut State, th: &Theme, b: &md_core::Block, gal
             let folded = st.folded_heads.contains(&(b.id, hi));
             let numbers = if st.heading_numbers { NUMBERS_W } else { 0.0 };
             let hit = Rect::from_center_size(Pos2::new(gpos.x - numbers - CHEVRON_W / 2.0, y), Vec2::splat(18.0));
-            let resp = ui.interact(hit, egui::Id::new(("md-fold", b.id, hi)), Sense::click());
+            let resp = ui.interact(hit, crate::gid(("md-fold", b.id, hi)), Sense::click());
             let color = if resp.hovered() { th.strong } else { th.weak };
             triangle(ui, hit.shrink(5.0), !folded, color);
             if resp.clicked() {

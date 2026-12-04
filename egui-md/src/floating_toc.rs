@@ -80,7 +80,7 @@ impl FloatingToc {
         }
         let mut clicked_pill = false;
         let open = self.open;
-        Area::new(Id::new("md-floating-toc-pill"))
+        Area::new(crate::gid("md-floating-toc-pill"))
             .order(Order::Middle)
             .fixed_pos(pill.min)
             .show(ui.ctx(), |ui| {
@@ -119,7 +119,7 @@ impl FloatingToc {
             shown
         });
         let mut jump = None;
-        let win = Area::new(Id::new("md-floating-toc"))
+        let win = Area::new(crate::gid("md-floating-toc"))
             .order(Order::Middle)
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(Pos2::new(pill.right(), pill.bottom() + 6.0))
@@ -184,7 +184,7 @@ impl FloatingToc {
                                 if is_active {
                                     ui.painter().set(bg, egui::Shape::rect_filled(row.response.rect, 3.0, th.sel_fill));
                                     // la liste suit le titre actif quand il change (sans empêcher de la faire défiler à la main)
-                                    let key = Id::new("md-floating-toc-last");
+                                    let key = crate::gid("md-floating-toc-last");
                                     let last: Option<usize> = ui.ctx().data(|d| d.get_temp(key));
                                     if last != Some(i) {
                                         ui.scroll_to_rect(row.response.rect, None);

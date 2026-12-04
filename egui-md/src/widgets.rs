@@ -9,7 +9,7 @@ use egui::{Align, Color32, Id, Pos2, Rect, Sense, Stroke, StrokeKind, TextEdit, 
 use md_core::{Block, BlockKind};
 
 pub fn widget_id(block_id: u64) -> Id {
-    Id::new(("mdblk", block_id))
+    crate::gid(("mdblk", block_id))
 }
 
 fn trailing_newlines(s: &str) -> usize {
@@ -594,7 +594,7 @@ pub fn show_code(
     };
     let ctx = ui.ctx().clone();
     let id = widget_id(b.id);
-    let lang_id = Id::new(("mdlang", b.id));
+    let lang_id = crate::gid(("mdlang", b.id));
     let start = parts.body_start();
     let body_len = parts.body.chars().count();
     let mut body = parts.body.clone();
@@ -734,7 +734,7 @@ pub fn show_title_source(
         return;
     }
     let ctx = ui.ctx().clone();
-    let key = Id::new(("title-source-zone", b.id));
+    let key = crate::gid(("title-source-zone", b.id));
     let zone: Option<egui::Rect> = ctx.data(|d| d.get_temp(key));
     let focused = ctx.memory(|m| m.has_focus(widget_id(b.id)));
     let pending = st.pending_focus.is_some_and(|(i, _)| i == b.id);
