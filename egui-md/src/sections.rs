@@ -32,7 +32,7 @@ pub fn prepare(doc: &Document, st: &mut State) -> Vec<bool> {
         return hidden;
     }
     // la numérotation du plan (la même que le bloc [TOC] et que le plan de l'hôte)
-    for e in doc.numbered_outline() {
+    for e in doc.numbered_outline_from(&st.numbering_start).0 {
         if let Some(b) = doc.blocks.get(e.block) {
             st.heading_nums.insert((b.id, e.rank), e.number);
         }
@@ -357,5 +357,45 @@ mod tests {
         assert_eq!(ed.to_markdown(), DOC);
         ed.fold_all(false);
         assert!(ed.st.folded_heads.is_empty());
+    }
+
+    #[test]
+    fn folded_sections_are_told_by_heading_rank_and_survive_a_reload() {
+        let mut ed = MarkdownEditor::new(DOC);
+        ed.set_fold_sections(true);
+        ed.fold_section(0, 1, true); // "## A1"
+        let first = ed.folded_headings();
+        assert_eq!(first.len(), 1);
+        // the text is read again (a change on the disk): the same heading stays folded
+        ed.set_markdown(DOC);
+        assert_eq!(ed.folded_headings(), first);
+        // and a list kept elsewhere is given back to another editor of the same text
+        let mut other = MarkdownEditor::new(DOC);
+        other.set_fold_sections(true);
+        other.set_folded_headings(&first);
+        assert_eq!(other.folded_headings(), first);
+        // a rank that is not in this document is ignored
+        other.set_folded_headings(&[99]);
+        assert!(other.folded_headings().is_empty());
+        // nothing without the option
+        let mut plain = MarkdownEditor::new(DOC);
+        plain.set_folded_headings(&first);
+        assert!(plain.folded_headings().is_empty());
+    }
+
+    #[test]
+    fn a_text_cut_in_pieces_keeps_the_numbers_and_the_ranks_of_the_whole() {
+        let mut one = MarkdownEditor::new("# A\n\ntexte\n\n## B\n");
+        let mut two = MarkdownEditor::new("# C\n\n## D\n");
+        one.set_heading_numbers(true);
+        two.set_heading_numbers(true);
+        two.set_fold_sections(true);
+        two.set_numbering_start(one.numbering_end());
+        assert_eq!(one.numbering_end().count, 2);
+        // "## D" is the 4th heading of the whole text
+        two.fold_section(0, 1, true);
+        assert_eq!(two.folded_headings(), vec![3]);
+        let nums: Vec<String> = two.doc.numbered_outline_from(&two.st.numbering_start).0.into_iter().map(|e| e.number).collect();
+        assert_eq!(nums, vec!["2", "2.1"]);
     }
 }

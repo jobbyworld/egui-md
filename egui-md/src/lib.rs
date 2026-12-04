@@ -24,6 +24,7 @@ mod widgets;
 
 pub use md_core;
 use md_core::{BlockKind, Document};
+pub use md_core::{NumberingState, OutlineEntry};
 pub use props::{PropCtx, PropType, PropertyHost, TypeMap};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -93,6 +94,7 @@ impl State {
             plain_link_click: self.plain_link_click,
             heading_numbers: self.heading_numbers,
             fold_sections: self.fold_sections,
+            numbering_start: self.numbering_start,
             search: self.search,
             inherited_vars: self.inherited_vars,
             is_sub: self.is_sub,
@@ -191,6 +193,9 @@ pub(crate) struct State {
     pub fold_sections: bool,
     /// titres repliés : (id du bloc texte, rang du titre dans ce bloc)
     pub folded_heads: std::collections::HashSet<(u64, usize)>,
+    /// la numérotation continue celle d'un document précédent (un texte découpé en morceaux), et où elle en est à la fin
+    pub numbering_start: md_core::NumberingState,
+    pub numbering_end: md_core::NumberingState,
     /// numéro de section de chaque titre, recalculé à chaque frame
     pub heading_nums: HashMap<(u64, usize), String>,
     /// lignes cachées d'un bloc texte (section repliée), et le titre replié qui les cache
@@ -476,6 +481,55 @@ impl MarkdownEditor {
         self.st.focus = None;
         self.source_changed = true;
         true
+    }
+
+    /// Le plan continue celui d'un document précédent : les numéros et les rangs de titres (`folded_headings`) reprennent
+    /// où `start` en est. Pour un texte découpé en morceaux, un éditeur par morceau : `numbering_end` du précédent est le
+    /// `start` du suivant.
+    pub fn set_numbering_start(&mut self, start: NumberingState) {
+        self.st.numbering_start = start;
+    }
+
+    /// Où en est la numérotation après le dernier titre de ce document (à jour après `show`).
+    pub fn numbering_end(&self) -> NumberingState {
+        self.doc.numbered_outline_from(&self.st.numbering_start).1
+    }
+
+    /// Nombre de titres du document.
+    pub fn heading_count(&self) -> usize {
+        self.doc.blocks.iter().map(|b| b.headings.len()).sum()
+    }
+
+    /// Les sections repliées, par rang de titre dans tout le plan (voir `OutlineEntry::index`) : la liste se garde, par
+    /// exemple par note, et se redonne à `set_folded_headings`.
+    pub fn folded_headings(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self
+            .doc
+            .numbered_outline_from(&self.st.numbering_start)
+            .0
+            .into_iter()
+            .filter(|e| self.doc.blocks.get(e.block).is_some_and(|b| self.st.folded_heads.contains(&(b.id, e.rank))))
+            .map(|e| e.index)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Replie exactement les sections de ces rangs de titre (ceux qui ne sont pas dans ce document sont ignorés). Sans
+    /// effet si `set_fold_sections` n'est pas actif.
+    pub fn set_folded_headings(&mut self, indices: &[usize]) {
+        self.st.folded_heads.clear();
+        if !self.st.fold_sections {
+            return;
+        }
+        let (entries, _) = self.doc.numbered_outline_from(&self.st.numbering_start);
+        for e in entries {
+            if indices.contains(&e.index) {
+                if let Some(b) = self.doc.blocks.get(e.block) {
+                    self.st.folded_heads.insert((b.id, e.rank));
+                }
+            }
+        }
     }
 
     /// Replie ou déplie la section du titre de rang `heading` (parmi ceux du bloc `block` de premier niveau). Sans effet si
@@ -768,8 +822,11 @@ impl MarkdownEditor {
 
     /// Remplace tout le contenu (rechargement de fichier) : historique et sélection remis à zéro.
     pub fn set_markdown(&mut self, markdown: &str) {
+        // les sections repliées restent repliées (même rang de titre) quand le texte est relu
+        let folded = self.folded_headings();
         self.doc = Document::parse(markdown);
         self.st = std::mem::take(&mut self.st).fresh();
+        self.set_folded_headings(&folded);
     }
 
     /// Fait défiler jusqu'au bloc de premier niveau `idx` à la prochaine frame.
@@ -1017,7 +1074,7 @@ impl MarkdownEditor {
         } else {
             st.inherited_vars.clone().into_iter().chain(fm).collect()
         };
-        st.outline = doc.numbered_outline();
+        st.outline = doc.numbered_outline_from(&st.numbering_start).0;
         let n = doc.blocks.len();
         let hidden_blocks = sections::prepare(doc, st);
         // marge à gauche des blocs : numéros de section et chevrons des titres
