@@ -382,6 +382,10 @@ pub fn show_text(
     let follows = cmd || !ro || st.plain_link_click;
     let mut over_link = false;
     if let Some(pp) = pointer.filter(|pp| out.response.rect.contains(*pp)) {
+        // un nouvel appui : on ne sait pas encore s'il est sur un lien
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            st.press_link = None;
+        }
         let c = out.galley.cursor_from_pos(pp - gpos).index.0;
         let url = text::links(&buf)
             .into_iter()
@@ -410,7 +414,11 @@ pub fn show_text(
             if follows && !(caret_in && !cmd) {
                 over_link = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                if click || ui.input(|i| i.pointer.primary_clicked()) {
+                if ui.input(|i| i.pointer.primary_pressed()) {
+                    st.press_link = Some(b.id);
+                }
+                if (click || ui.input(|i| i.pointer.primary_clicked())) && st.press_link == Some(b.id) {
+                    st.press_link = None;
                     if is_url {
                         st.link_clicked = Some(target);
                     } else {
@@ -510,7 +518,9 @@ pub fn show_text(
     }
 
     // au survol d'un lien avec Cmd : le prochain frame rend le texte inerte (le clic ne déplace pas le curseur)
-    if over_link {
+    // (un bloc qui a le focus reste interactif : le rendre inerte lui ferait perdre le focus dès que le pointeur passe sur
+    // un lien, par exemple quand l'affichage des marqueurs décale le texte sous la souris)
+    if over_link && !out.response.has_focus() {
         st.link_hover.insert(b.id);
     } else {
         st.link_hover.remove(&b.id);

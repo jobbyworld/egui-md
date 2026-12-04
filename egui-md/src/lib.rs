@@ -154,6 +154,9 @@ pub(crate) struct State {
     pub wiki_sel: usize,
     /// blocs dont un lien est survolé avec Cmd (rendus inertes pour que le clic n'édite pas)
     pub link_hover: std::collections::HashSet<u64>,
+    /// bloc dont le dernier appui de souris était sur un lien : seul un clic commencé sur un lien le suit (quand le bloc
+    /// prend le focus, ses marqueurs s'affichent et le texte se décale : un lien peut alors se trouver sous le pointeur)
+    pub press_link: Option<u64>,
     /// titres du document : (indice de bloc de premier niveau, niveau, texte) — pour les blocs `[TOC]`
     pub outline: Vec<md_core::OutlineEntry>,
     /// action demandée par la barre de format : (bloc, opération)

@@ -265,6 +265,54 @@ mod tests {
         assert!(!h.state().st.caret_line.contains_key(&heading), "the heading lost the focus: {:?}", h.state().st.caret_line);
     }
 
+    /// Cliquer dans un bloc de deux lignes dont la première a des liens : le bloc garde le focus (ou le lien est suivi si
+    /// le clic était sur un lien). Il affiche alors les marqueurs de ses liens, le texte se décale et un lien peut se
+    /// trouver sous le pointeur : cela ne doit ni faire perdre le focus ni suivre ce lien.
+    #[test]
+    fn a_click_in_a_block_with_links_keeps_the_focus_when_the_markers_shift_the_text() {
+        use egui_kittest::Harness;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let md = "Voir [[Accueil]], [[Accueil#B|la section B]] et [[note-fantôme]] (orphelin). Tapez [[ pour\nl'autocomplétion ; un clic pour suivre.\n";
+        let mut lost = vec![];
+        let mut wrongly_followed = vec![];
+        for x in (10..640).step_by(30) {
+            let followed: Rc<RefCell<Vec<String>>> = Rc::default();
+            let sink = followed.clone();
+            let mut h = Harness::builder().with_size(egui::vec2(700.0, 200.0)).allow_missing_glyphs().build_ui_state(
+                move |ui, ed: &mut MarkdownEditor| {
+                    let out = ed.show(ui);
+                    sink.borrow_mut().extend(out.wikilink_clicked);
+                },
+                MarkdownEditor::new(md),
+            );
+            h.run();
+            let id = h.state().doc.blocks[0].id;
+            let at = Pos2::new(x as f32, 14.0);
+            h.hover_at(at);
+            h.run();
+            // un vrai clic dure moins de 0,8 s et `step` n'avance que d'une image : appui, deux images (le bloc prend le focus,
+            // ses marqueurs décalent le texte), puis relâchement
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            let was_over_a_link = h.state().st.link_hover.contains(&id);
+            h.step();
+            h.step();
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            h.step();
+            h.run();
+            let followed_any = !followed.borrow().is_empty();
+            if h.state().st.focus != Some(id) && !followed_any {
+                lost.push(x);
+            }
+            // a link followed by a click that did not start on a link
+            if followed_any && !was_over_a_link {
+                wrongly_followed.push(x);
+            }
+        }
+        assert!(lost.is_empty(), "the block lost the focus after a click at x = {lost:?}");
+        assert!(wrongly_followed.is_empty(), "a link was followed by a click that began beside it, x = {wrongly_followed:?}");
+    }
+
     fn run(ed: &mut MarkdownEditor) -> crate::Output {
         let ctx = egui::Context::default();
         let mut out = crate::Output::default();
