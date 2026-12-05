@@ -403,6 +403,18 @@ fn embed_size(source: &str) -> (Option<f32>, Option<f32>) {
     }
 }
 
+/// La hauteur d'un lien `![[x.vues|400]]` (`|auto`, `|800x400`).
+pub fn embed_height(source: &str) -> crate::EmbedHeight {
+    let spec = source.trim().strip_prefix("![[").and_then(|t| t.strip_suffix("]]")).and_then(|t| t.split_once('|')).map(|(_, s)| s.trim());
+    if spec.is_some_and(|s| s.eq_ignore_ascii_case("auto")) {
+        return crate::EmbedHeight::Auto;
+    }
+    match embed_size(source) {
+        (_, Some(h)) | (Some(h), None) => crate::EmbedHeight::Points(h),
+        _ => crate::EmbedHeight::Default,
+    }
+}
+
 pub fn parse_include(source: &str) -> Option<(String, Option<String>)> {
     let t = source.trim().strip_prefix("![[")?.strip_suffix("]]")?;
     let t = t.split('|').next()?.trim();
@@ -576,6 +588,7 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                             vars: &cx.st.vars,
                             read_only: cx.st.read_only,
                             width: ui.available_width(),
+                            height: embed_height(&b.source),
                             id: crate::gid(("mdembed", &key, b.id)),
                         };
                         host.show(ui, &ectx);
@@ -703,6 +716,16 @@ mod tests {
         assert_eq!(embed_size("![[a.png]]"), (None, None));
         assert_eq!(embed_size("![[a.png|200]]"), (Some(200.0), None));
         assert_eq!(embed_size("![[a.png|200x100]]"), (Some(200.0), Some(100.0)));
+    }
+
+    #[test]
+    fn embed_height_reads_points_and_auto() {
+        use crate::EmbedHeight::*;
+        assert_eq!(embed_height("![[a.vues]]"), Default);
+        assert_eq!(embed_height("![[a.vues|400]]"), Points(400.0));
+        assert_eq!(embed_height("![[a.vues#Kanban|800x300]]"), Points(300.0));
+        assert_eq!(embed_height("![[a.vues|Auto]]"), Auto);
+        assert_eq!(embed_height("![[a.vues|une légende]]"), Default);
     }
 
     #[test]

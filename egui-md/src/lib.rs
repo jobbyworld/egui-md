@@ -255,8 +255,23 @@ pub struct EmbedCtx<'a> {
     pub read_only: bool,
     /// largeur disponible
     pub width: f32,
+    /// hauteur demandée par le lien (`![[x.vues|400]]`, `![[x.vues|auto]]`, `![[x.vues|800x400]]` : la hauteur est la
+    /// seconde valeur, sinon la première)
+    pub height: EmbedHeight,
     /// identifiant stable de cette inclusion (pour l'état propre au widget)
     pub id: egui::Id,
+}
+
+/// La hauteur que le lien d'une inclusion demande à l'hôte.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum EmbedHeight {
+    /// le lien n'en dit rien : l'hôte décide
+    #[default]
+    Default,
+    /// `|auto` : aussi haut que le contenu
+    Auto,
+    /// `|400` ou `|800x400` : en points
+    Points(f32),
 }
 
 /// L'hôte fournit le widget des inclusions dont l'extension n'est pas Markdown (`.vues`, `.base`…).
