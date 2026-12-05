@@ -459,6 +459,38 @@ pub fn extract(text: &str, what: &str) -> Option<String> {
     start.map(|_| out)
 }
 
+/// Décale de `shift` niveaux les titres ATX de `text` (6 au plus), hors des blocs de code.
+pub fn shift_headings(text: &str, shift: usize) -> String {
+    if shift == 0 {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut fence = None::<char>;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim_start_matches(' ');
+        let indent = line.len() - t.len();
+        if let Some(c) = t.chars().next().filter(|c| matches!(c, '`' | '~')) {
+            if t.starts_with(&c.to_string().repeat(3)) && indent < 4 {
+                fence = match fence {
+                    Some(f) if f == c => None,
+                    None => Some(c),
+                    f => f,
+                };
+            }
+        }
+        let hashes = t.chars().take_while(|c| *c == '#').count();
+        let heading = fence.is_none() && indent < 4 && (1..=6).contains(&hashes) && t[hashes..].chars().next().is_none_or(|c| c.is_whitespace());
+        if heading {
+            out.push_str(&line[..indent]);
+            out.push_str(&"#".repeat((hashes + shift).min(6)));
+            out.push_str(&t[hashes..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
     let th = cx.th;
     let red = Color32::from_rgb(230, 90, 90);
@@ -605,6 +637,11 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     },
                     None => text,
                 };
+                // la note incluse se range sous le titre qui précède l'inclusion : ses titres sont décalés d'autant et sa
+                // numérotation continue celle de la note
+                let before: Vec<_> = cx.st.outline.iter().filter(|e| path.first().is_some_and(|p| e.block < *p)).cloned().collect();
+                let numbering = md_core::NumberingState::after(&before, &cx.st.numbering_start);
+                let content = shift_headings(&content, numbering.level());
                 let cyclic = cx.st.include_stack.contains(&key) || cx.st.include_stack.len() >= 3;
                 if cyclic {
                     ui.label(
@@ -630,6 +667,8 @@ pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     sub.st.read_only = true;
                 }
                 sub.st.include_stack = stack;
+                sub.st.heading_numbers = cx.st.heading_numbers;
+                sub.st.numbering_start = numbering;
                 sub.st.resolver = cx.st.resolver.clone();
                 sub.st.base_dir = cx.st.base_dir.clone();
                 // le contexte (variables) est hérité par la note incluse
