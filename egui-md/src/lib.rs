@@ -1134,7 +1134,9 @@ impl MarkdownEditor {
 
     /// Rendu sans défilement ni clavier global (inclusions `![[…]]`, lecture seule).
     pub(crate) fn render_embedded(&mut self, ui: &mut egui::Ui) {
-        self.render_blocks(ui, false);
+        // ids of its own: the blocks of a note are numbered per document, so those of an included note would take the
+        // ids (and the focus) of the blocks of the note that includes it
+        self.scoped(|e| e.render_blocks(ui, false));
     }
 
     fn render_blocks(&mut self, ui: &mut egui::Ui, virtualize: bool) {
