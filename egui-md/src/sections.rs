@@ -271,6 +271,33 @@ mod tests {
         assert!(!h.state().st.caret_line.contains_key(&heading), "the heading lost the focus: {:?}", h.state().st.caret_line);
     }
 
+    /// Les blocs d'une note incluse sont numérotés comme ceux de la note : sans ids propres à l'éditeur inclus, les
+    /// titres avant l'inclusion ne prenaient plus le focus au clic
+    #[test]
+    fn a_heading_before_an_include_takes_the_focus_on_click() {
+        use egui_kittest::Harness;
+        let mut ed = MarkdownEditor::new("# Un\n\n## A\n\n![[b]]\n\n# Deux\n");
+        ed.set_include_resolver(|name| (name == "b").then(|| "# Sous\n\n## Sous2\n\ntexte\n".to_string()));
+        ed.set_heading_numbers(true);
+        let mut h = Harness::builder().with_size(egui::vec2(600.0, 500.0)).allow_missing_glyphs().build_ui_state(
+            |ui, ed: &mut MarkdownEditor| {
+                ed.show(ui);
+            },
+            ed,
+        );
+        h.run();
+        h.run();
+        let first = h.state().doc.blocks[0].id;
+        let at = h.state().st.rects[0].center();
+        h.hover_at(at);
+        h.run();
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run();
+        h.run();
+        assert!(h.state().st.caret_line.contains_key(&first), "the first heading has the caret");
+    }
+
     /// Cliquer dans un bloc de deux lignes dont la première a des liens : le bloc garde le focus (ou le lien est suivi si
     /// le clic était sur un lien). Il affiche alors les marqueurs de ses liens, le texte se décale et un lien peut se
     /// trouver sous le pointeur : cela ne doit ni faire perdre le focus ni suivre ce lien.
