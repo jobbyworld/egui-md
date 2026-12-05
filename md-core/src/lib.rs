@@ -51,6 +51,31 @@ pub struct NumberingState {
     pub count: usize,
 }
 
+impl NumberingState {
+    /// Le niveau du dernier titre ouvert (0 s'il n'y en a pas) : une note incluse se range sous lui.
+    pub fn level(&self) -> usize {
+        self.open.last().map_or(0, |l| *l as usize)
+    }
+
+    /// L'état de la numérotation après `entries` (le début du plan d'un document qui continue `start`) : de quoi
+    /// numéroter ce qui s'insère entre deux titres, une note incluse par exemple.
+    pub fn after(entries: &[OutlineEntry], start: &NumberingState) -> NumberingState {
+        let Some(last) = entries.last() else { return start.clone() };
+        let mut open: Vec<u8> = start.open.clone();
+        for e in entries {
+            while open.last().is_some_and(|l| *l >= e.level) {
+                open.pop();
+            }
+            open.push(e.level);
+        }
+        let mut counters = [0u32; 7];
+        for (i, n) in last.number.split('.').enumerate().take(7) {
+            counters[i] = n.parse().unwrap_or(0);
+        }
+        NumberingState { open, counters, count: last.index + 1 }
+    }
+}
+
 /// Un titre du plan numéroté ([`Document::numbered_outline`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineEntry {
@@ -412,6 +437,16 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbering_after_the_headings_before_an_include() {
+        let d = Document::parse("# A\n\n## B\n\n## C\n");
+        let entries = d.numbered_outline();
+        let state = NumberingState::after(&entries, &NumberingState::default());
+        assert_eq!(state.level(), 2);
+        let (next, _) = Document::parse("### S\n").numbered_outline_from(&state);
+        assert_eq!(next[0].number, "1.2.1");
+    }
 
     fn kinds(d: &Document) -> Vec<BlockKind> {
         d.blocks.iter().map(|b| b.kind.clone()).collect()
