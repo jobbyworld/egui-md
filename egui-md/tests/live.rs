@@ -229,3 +229,104 @@ fn perf_large_document() {
     }
     println!("flèche : {:?} par appui", t.elapsed() / 20);
 }
+
+// ------------------------------------------------------------------ phase 2
+
+struct S {
+    ed: LiveEditor,
+    link: Option<String>,
+    wiki: Option<String>,
+}
+
+fn harness2(ed: LiveEditor) -> Harness<'static, S> {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut S| {
+            let o = s.ed.show(ui);
+            if o.link_clicked.is_some() {
+                s.link = o.link_clicked;
+            }
+            if o.wikilink_clicked.is_some() {
+                s.wiki = o.wikilink_clicked;
+            }
+        },
+        S { ed, link: None, wiki: None },
+    );
+    h.run();
+    h
+}
+
+fn click2(h: &mut Harness<'_, S>, pos: Pos2, m: Modifiers) {
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: m });
+    h.run();
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: m });
+    h.run();
+}
+
+#[test]
+fn read_only_ignores_typing_and_follows_links_on_click() {
+    let mut ed = LiveEditor::new("[lien](https://x.y) et - [ ] rien\n");
+    ed.set_read_only(true);
+    let mut h = harness2(ed);
+    click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
+    assert_eq!(h.state().link.as_deref(), Some("https://x.y"));
+    h.event(Event::Text("zzz".into()));
+    h.run();
+    h.key_press_modifiers(Modifiers::NONE, Key::Backspace);
+    h.run();
+    assert_eq!(h.state().ed.text(), "[lien](https://x.y) et - [ ] rien\n");
+}
+
+#[test]
+fn cmd_click_follows_a_wikilink_plain_click_edits() {
+    let mut ed = LiveEditor::new("[[note#sec|alias]] suite\n");
+    ed.set_wiki_exists(|t| t == "note#sec");
+    let mut h = harness2(ed);
+    click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
+    assert!(h.state().wiki.is_none());
+    // le clic simple place le caret : la syntaxe du lien est révélée
+    click2(&mut h, Pos2::new(400.0, 300.0), Modifiers::NONE);
+    click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::COMMAND);
+    assert_eq!(h.state().wiki.as_deref(), Some("note#sec"));
+}
+
+const DOC: &str = "# Intro\n\nVoir [le site](https://ex.com) et ==important==.\n\n## Détails\n\n### Sous-partie\n\n# Annexe\n";
+
+#[test]
+fn static_render_returns_headings_and_links() {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 500.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut (LiveEditor, Option<egui_md::StaticLayout>)| {
+            s.1 = Some(s.0.show_static(ui));
+        },
+        (
+            {
+                let mut e = LiveEditor::new(DOC);
+                e.set_heading_numbers(true);
+                e
+            },
+            None,
+        ),
+    );
+    h.run();
+    let st = h.state().1.clone().unwrap();
+    let hs: Vec<_> = st.headings.iter().map(|x| (x.level, x.text.as_str())).collect();
+    assert_eq!(hs, [(1, "Intro"), (2, "Détails"), (3, "Sous-partie"), (1, "Annexe")]);
+    assert!(st.headings.windows(2).all(|w| w[0].y < w[1].y));
+    assert_eq!(st.links.len(), 1);
+    assert_eq!(st.links[0].url, "https://ex.com");
+    assert!(st.links[0].rect.width() > 20.0);
+    assert!(st.height > 100.0);
+    h.snapshot("live_static_numbered");
+}
+
+#[test]
+fn alt_arrows_move_the_selected_lines() {
+    let mut h = harness("- un\n- deux\n- trois\n");
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+    key(&mut h, Key::ArrowUp, Modifiers::ALT);
+    assert_eq!(h.state().text(), "- deux\n- trois\n- un\n");
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(h.state().text(), "- un\n- deux\n- trois\n");
+}

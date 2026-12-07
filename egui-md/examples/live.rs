@@ -7,7 +7,8 @@ use egui_md::live::LiveEditor;
 const SAMPLE: &str = "# Prototype WYSIWYG
 
 Un **seul flux de texte** : la sélection traverse les paragraphes, les titres et les listes. La syntaxe \
-*disparaît* sauf là où est le curseur : `code`, ~~barré~~, [un lien](https://example.com).
+*disparaît* sauf là où est le curseur : `code`, ~~barré~~, ==surligné==, [un lien](https://example.com) \
+et un lien wiki [[Autre note#Section|vers une autre note]] (Cmd+clic pour les suivre).
 
 ## Listes et tâches
 
@@ -39,6 +40,9 @@ struct App {
     ed: LiveEditor,
     path: Option<std::path::PathBuf>,
     show_source: bool,
+    read_only: bool,
+    numbers: bool,
+    last_link: String,
 }
 
 impl eframe::App for App {
@@ -60,11 +64,30 @@ impl eframe::App for App {
                 });
             });
         }
+        egui::Panel::top("bar").show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut self.read_only, "Lecture seule").changed() {
+                    self.ed.set_read_only(self.read_only);
+                }
+                if ui.checkbox(&mut self.numbers, "Numéros de titres").changed() {
+                    self.ed.set_heading_numbers(self.numbers);
+                }
+                ui.checkbox(&mut self.show_source, "Source (Cmd+U)");
+                ui.label(egui::RichText::new(&self.last_link).weak());
+            });
+        });
         egui::CentralPanel::default().show_inside(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(760.0);
                 ui.add_space(12.0);
-                self.ed.show(ui);
+                let o = self.ed.show(ui);
+                if let Some(url) = o.link_clicked {
+                    self.last_link = format!("lien : {url}");
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+                if let Some(w) = o.wikilink_clicked {
+                    self.last_link = format!("lien wiki : {w}");
+                }
                 ui.add_space(200.0);
             });
         });
@@ -80,6 +103,6 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 800.0]),
             ..Default::default()
         },
-        Box::new(move |_| Ok(Box::new(App { ed: LiveEditor::new(&text), path, show_source: true }))),
+        Box::new(move |_| Ok(Box::new(App { ed: LiveEditor::new(&text), path, show_source: true, read_only: false, numbers: false, last_link: String::new() }))),
     )
 }

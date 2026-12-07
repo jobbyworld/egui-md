@@ -122,6 +122,19 @@ module séparé), pour ne jamais casser la démo.
   - Mesures (release, 20 000 lignes / 1,4 Mo) : frame au repos ≈ 15 µs, flèche ≈ 0,2 ms, frappe ≈ 3 ms
     (`cargo test -p egui-md --release --test live perf -- --ignored --nocapture`).
 
+- **Phase 2 — FAIT** : liens wiki `[[cible#section|alias]]` (cible absente atténuée via `set_wiki_exists`),
+  surlignage `==…==`, liens suivis au Cmd/Ctrl+clic (`LiveOutput::link_clicked` / `wikilink_clicked`),
+  numéros de section peints devant les titres (`set_heading_numbers`, jamais écrits dans le texte),
+  **lecture seule** (`set_read_only` : pas de caret ni de syntaxe révélée, sélection + copie, clic simple sur
+  les liens, cases figées) et **rendu statique pour l'export PDF** (`show_static(ui) -> StaticLayout` : tout le
+  document, non virtualisé, syntaxe masquée, positions des titres et rectangles des liens — même contrat que
+  l'ancien `MarkdownEditor::show_static`, utilisé par le crate `egui-md-pdf`), **Alt+↑ / Alt+↓** : déplace les
+  lignes sélectionnées (une étape d'annulation, la sélection suit).
+
+**Exigence permanente** : tout nouveau widget (phase 3 : images, tables, callouts, Mermaid, code coloré,
+inclusions…) doit aussi se rendre en lecture seule et dans `show_static` (export PDF : pas d'état d'édition,
+pas de cadre de source, hauteur exacte).
+
 ## 6. Risques
 
 | Risque | Parade |

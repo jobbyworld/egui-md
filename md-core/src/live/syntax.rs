@@ -218,6 +218,8 @@ pub struct LineInfo {
     pub num: Option<u64>,
     /// unité d'analyse inline (paragraphe) contenant la ligne
     pub para: Option<usize>,
+    /// numéro de section d'un titre (`1.2.3`, par profondeur d'imbrication comme `Document::numbered_outline`)
+    pub heading_no: Option<String>,
 }
 
 impl LineInfo {
@@ -247,6 +249,8 @@ impl Structure {
     pub fn new(text: &str) -> Self {
         let mut st = Structure::default();
         let mut nb = Numberer::default();
+        let mut open_h: Vec<u8> = vec![];
+        let mut counters = [0u32; 7];
         let mut open: Option<(char, usize)> = None;
         let mut start = 0;
         let mut para_start: Option<usize> = None;
@@ -296,7 +300,19 @@ impl Structure {
             }
             let para = inline.then_some(st.paras.len());
             let num = if matches!(kind, LineKind::Code { .. }) { None } else { nb.line(line, &cls) };
-            st.lines.push(LineInfo { start, end, cls, kind, num, para });
+            let heading_no = if let LineKind::Heading(h) = kind {
+                while open_h.last().is_some_and(|l| *l >= h) {
+                    open_h.pop();
+                }
+                let depth = open_h.len().min(6);
+                counters[depth] += 1;
+                counters[depth + 1..].iter_mut().for_each(|c| *c = 0);
+                open_h.push(h);
+                Some(counters[..=depth].iter().map(|c| c.to_string()).collect::<Vec<_>>().join("."))
+            } else {
+                None
+            };
+            st.lines.push(LineInfo { start, end, cls, kind, num, para, heading_no });
             start = end + 1;
         }
         if let Some(a) = para_start {
@@ -335,21 +351,27 @@ pub const ITAL: u8 = 2;
 pub const STRIKE: u8 = 4;
 pub const CODE: u8 = 8;
 pub const LINK: u8 = 16;
+/// lien wiki `[[cible#section|alias]]`
+pub const WIKI: u8 = 32;
+/// surlignage `==texte==`
+pub const MARK: u8 = 64;
 
-/// Élément inline : plage, style, délimiteurs à masquer (offsets relatifs à l'unité analysée).
+/// Élément inline : plage, style, délimiteurs à masquer (offsets relatifs à l'unité analysée),
+/// destination des liens (cible brute d'un lien wiki : `note#section`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Span {
     pub range: Range<usize>,
     pub style: u8,
     pub marks: Vec<Range<usize>>,
+    pub url: Option<String>,
 }
 
-/// Éléments inline d'un fragment Markdown (gras, italique, barré, liens, code).
+/// Éléments inline d'un fragment Markdown (gras, italique, barré, liens, liens wiki, code, surlignage).
 pub fn inline_spans(text: &str) -> Vec<Span> {
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_WIKILINKS;
     let mut out = vec![];
-    // pile : (style, plage, début du 1er enfant, fin du dernier enfant)
-    type Frame = (u8, Range<usize>, Option<usize>, usize);
+    // pile : (style, plage, début du 1er enfant, fin du dernier enfant, destination)
+    type Frame = (u8, Range<usize>, Option<usize>, usize, Option<String>);
     fn child(stack: &mut [Frame], r: &Range<usize>) {
         if let Some(top) = stack.last_mut() {
             top.2.get_or_insert(r.start);
@@ -360,27 +382,28 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
     for (ev, r) in Parser::new_ext(text, opts).into_offset_iter() {
         match ev {
             Event::Start(t) => {
-                let style = match t {
-                    Tag::Strong => BOLD,
-                    Tag::Emphasis => ITAL,
-                    Tag::Strikethrough => STRIKE,
-                    Tag::Link { .. } => LINK,
-                    _ => 0,
+                let (style, url) = match t {
+                    Tag::Strong => (BOLD, None),
+                    Tag::Emphasis => (ITAL, None),
+                    Tag::Strikethrough => (STRIKE, None),
+                    Tag::Link { link_type: pulldown_cmark::LinkType::WikiLink { .. }, dest_url, .. } => (WIKI, Some(dest_url.to_string())),
+                    Tag::Link { dest_url, .. } => (LINK, Some(dest_url.to_string())),
+                    _ => (0, None),
                 };
                 if style != 0 {
                     child(&mut stack, &r);
-                    stack.push((style, r.clone(), None, r.start));
+                    stack.push((style, r.clone(), None, r.start, url));
                 }
             }
             Event::End(_) => {
                 if stack.last().is_some_and(|top| top.1 == r) {
-                    let (style, range, first, last) = stack.pop().unwrap();
+                    let (style, range, first, last, url) = stack.pop().unwrap();
                     let (a, b) = first.map_or((range.start, range.start), |f| (f, last));
                     let mut marks = vec![range.start..a];
                     if b < range.end {
                         marks.push(b..range.end);
                     }
-                    out.push(Span { range: range.clone(), style, marks });
+                    out.push(Span { range: range.clone(), style, marks, url });
                     child(&mut stack, &range);
                 }
             }
@@ -390,14 +413,38 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
                 let n = s.bytes().take_while(|&b| b == b'`').count();
                 let m = s.bytes().rev().take_while(|&b| b == b'`').count().min(n);
                 if n > 0 && r.len() >= n + m {
-                    out.push(Span { range: r.clone(), style: CODE, marks: vec![r.start..r.start + n, r.end - m..r.end] });
+                    out.push(Span { range: r.clone(), style: CODE, marks: vec![r.start..r.start + n, r.end - m..r.end], url: None });
                 }
+            }
+            Event::Text(_) => {
+                child(&mut stack, &r);
+                highlights(text, r.clone(), &mut out);
             }
             _ => child(&mut stack, &r),
         }
     }
     out.sort_by_key(|s| s.range.start);
     out
+}
+
+/// `==texte==` dans un fragment de texte (pas d'espace juste après l'ouverture ni avant la fermeture).
+fn highlights(text: &str, r: Range<usize>, out: &mut Vec<Span>) {
+    let s = &text[r.clone()];
+    let mut i = 0;
+    while let Some(o) = s[i..].find("==") {
+        let a = i + o;
+        let inner = a + 2;
+        let Some(c) = s[inner..].find("==") else { break };
+        let b = inner + c;
+        let body = &s[inner..b];
+        if !body.is_empty() && !body.starts_with(' ') && !body.ends_with(' ') {
+            let (a, b) = (r.start + a, r.start + b);
+            out.push(Span { range: a..b + 2, style: MARK, marks: vec![a..a + 2, b..b + 2], url: None });
+            i = b + 2 - r.start;
+        } else {
+            i = inner;
+        }
+    }
 }
 
 /// Cache des éléments inline par contenu d'unité : seule l'unité modifiée est réanalysée.
@@ -487,6 +534,9 @@ mod tests {
         assert_eq!(st.paras, vec![0..1, 1..2, 3..4, 9..10]);
         assert_eq!(&t[st.code_blocks[0].clone()], "```\nx\n\n```");
         assert_eq!(st.line_of(t.len()), 9);
+        let st2 = Structure::new("## a\n### b\n### c\n## d\n# e\n## f");
+        let nos: Vec<_> = st2.lines.iter().map(|l| l.heading_no.clone().unwrap_or_default()).collect();
+        assert_eq!(nos, ["1", "1.1", "1.2", "2", "3", "3.1"]);
         // « - [ ] » : préfixe de gouttière
         let st = Structure::new("- [ ] a");
         assert_eq!(st.clamp_gutter(2), 6);
@@ -498,6 +548,16 @@ mod tests {
         let sp = inline_spans(t);
         let got: Vec<_> = sp.iter().map(|s| (&t[s.range.clone()], s.style, s.marks.iter().map(|m| &t[m.clone()]).collect::<Vec<_>>())).collect();
         assert_eq!(got, vec![("**b**", BOLD, vec!["**", "**"]), ("[l](u)", LINK, vec!["[", "](u)"]), ("`c`", CODE, vec!["`", "`"])]);
+        let t = "voir [[note#sec|alias]] et ==ceci== ici";
+        let sp = inline_spans(t);
+        let got: Vec<_> = sp.iter().map(|s| (&t[s.range.clone()], s.style, s.url.clone(), s.marks.iter().map(|m| &t[m.clone()]).collect::<Vec<_>>())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("[[note#sec|alias]]", WIKI, Some("note#sec".into()), vec!["[[note#sec|", "]]"]),
+                ("==ceci==", MARK, None, vec!["==", "=="]),
+            ]
+        );
         let mut c = InlineCache::default();
         let a = c.get(t);
         let b = c.get(t);

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Color32, Context, FontId, Galley, Stroke, Vec2};
 use md_core::live::Sel;
-use md_core::live::syntax::{BOLD, CODE, ITAL, InlineCache, LINK, LineKind, STRIKE, Structure};
+use md_core::live::syntax::{BOLD, CODE, ITAL, InlineCache, LINK, LineKind, MARK, STRIKE, Structure, WIKI};
 
 use crate::theme::Theme;
 
@@ -27,7 +27,19 @@ pub struct Seg {
 
 pub struct Built {
     pub galley: Arc<Galley>,
+    /// segments dans l'ordre du galley ; `shown == false` et `disp` non vide : texte ajouté à
+    /// l'affichage (numéro de titre), sans source (`src` vide à sa position)
     pub segs: Vec<Seg>,
+    /// liens de la ligne : plage source absolue, destination, lien wiki
+    pub links: Vec<(Range<usize>, String, bool)>,
+}
+
+/// Options d'affichage venant de l'éditeur.
+#[derive(Clone, Default)]
+pub struct Opts {
+    pub heading_numbers: bool,
+    /// existence de la cible d'un lien wiki (absente : lien atténué)
+    pub wiki_exists: Option<Rc<dyn Fn(&str) -> bool>>,
 }
 
 /// Position d'une ligne (relative au widget).
@@ -41,8 +53,9 @@ pub struct LineView {
     pub revealed: bool,
 }
 
-const DIM: u8 = 32;
-const HIDE: u8 = 64;
+const DIM: u16 = 1 << 8;
+const HIDE: u16 = 1 << 9;
+const MISSING: u16 = 1 << 10;
 pub const QUOTE_W: f32 = 18.0;
 pub const LIST_W: f32 = 26.0;
 
@@ -65,6 +78,7 @@ pub struct Layout {
     sel: Option<Sel>,
     width: f32,
     caches: Rc<RefCell<Caches>>,
+    opts: Opts,
 }
 
 pub struct LayoutParams<'a> {
@@ -76,6 +90,7 @@ pub struct LayoutParams<'a> {
     pub width: f32,
     pub th: &'a Theme,
     pub caches: Rc<RefCell<Caches>>,
+    pub opts: Opts,
 }
 
 impl Layout {
@@ -92,6 +107,7 @@ impl Layout {
             sel: p.focused.then_some(p.sel),
             width: p.width,
             caches: p.caches,
+            opts: p.opts,
         };
         let th = p.th;
         let caches = lay.caches.clone();
@@ -177,7 +193,7 @@ impl Layout {
             LineKind::Blank => 3,
             LineKind::Code { fence, .. } => 4 + fence as u64,
         };
-        for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64] {
+        for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, self.opts.heading_numbers as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64] {
             h.write_u64(x);
         }
         h.finish()
@@ -290,8 +306,19 @@ impl Layout {
                 return s.src.start + seg.char_indices().nth(k).map_or(seg.len(), |(o, _)| o);
             }
         }
+        for s in &bl.segs {
+            if !s.shown && s.disp.start <= c && c <= s.disp.end && !s.disp.is_empty() {
+                return s.src.start;
+            }
+        }
         let l = &self.st.lines[i];
         if c == 0 { l.content() } else { l.end }
+    }
+
+    /// Lien sous l'octet `b` : (destination, lien wiki).
+    pub fn link_at(&self, b: usize) -> Option<(String, bool)> {
+        let i = self.line_of(b);
+        self.built(i).links.iter().find(|l| l.0.start <= b && b < l.0.end).map(|l| (l.1.clone(), l.2))
     }
 
     /// Octet source sous le point `p` (relatif au widget).
@@ -318,8 +345,9 @@ impl Layout {
 
         // style par octet du contenu
         let n = l.end - content;
-        let mut st = vec![0u8; n];
-        let mut set = |a: usize, b: usize, f: u8| {
+        let mut st = vec![0u16; n];
+        let mut links = vec![];
+        let mut set = |a: usize, b: usize, f: u16| {
             let (a, b) = (a.max(content), b.min(l.end));
             for x in a..b.max(a) {
                 st[x - content] |= f;
@@ -340,7 +368,17 @@ impl Layout {
                 if a >= l.end || b <= content {
                     continue;
                 }
-                set(a, b, sp.style);
+                let mut style = sp.style as u16;
+                if sp.style == WIKI
+                    && let (Some(f), Some(u)) = (&self.opts.wiki_exists, &sp.url)
+                    && !f(u)
+                {
+                    style |= MISSING;
+                }
+                set(a, b, style);
+                if let Some(u) = &sp.url {
+                    links.push((a..b, u.clone(), sp.style == WIKI));
+                }
                 let m = if self.touches(a, b) { DIM } else { HIDE };
                 for r in &sp.marks {
                     set(r.start + off, r.end + off, m);
@@ -354,14 +392,15 @@ impl Layout {
         let color = if matches!(l.kind, LineKind::Heading(_)) { th.strong } else { th.text };
         let task_done = l.cls.list.as_ref().and_then(|x| x.task).is_some_and(|t| t.1);
         let fence = matches!(l.kind, LineKind::Code { fence: true, .. });
-        let fmt = |f: u8| {
-            let code = mono || f & CODE != 0;
+        let fmt = |f: u16| {
+            let (f8, link) = (f as u8, f & (LINK | WIKI) as u16 != 0);
+            let code = mono || f8 & CODE != 0;
             let font = if code { FontId::monospace(if mono { size } else { size * 0.92 }) } else { FontId::proportional(size) };
-            let c = if f & DIM != 0 || fence || task_done {
+            let c = if f & DIM != 0 || fence || task_done || f & MISSING != 0 {
                 th.weak
-            } else if f & LINK != 0 {
+            } else if link {
                 th.link
-            } else if f & BOLD != 0 {
+            } else if f8 & BOLD != 0 {
                 th.strong
             } else {
                 color
@@ -369,10 +408,16 @@ impl Layout {
             TextFormat {
                 font_id: font,
                 color: c,
-                italics: f & ITAL != 0,
-                background: if f & CODE != 0 && !mono { th.code_bg } else { Color32::TRANSPARENT },
-                strikethrough: if f & STRIKE != 0 || task_done { Stroke::new(1.0, th.weak) } else { Stroke::NONE },
-                underline: if f & LINK != 0 { Stroke::new(1.0, th.link.gamma_multiply(0.5)) } else { Stroke::NONE },
+                italics: f8 & ITAL != 0,
+                background: if f8 & CODE != 0 && !mono {
+                    th.code_bg
+                } else if f8 & MARK != 0 {
+                    Color32::from_rgba_unmultiplied(255, 208, 0, if th.dark { 70 } else { 110 })
+                } else {
+                    Color32::TRANSPARENT
+                },
+                strikethrough: if f8 & STRIKE != 0 || task_done { Stroke::new(1.0, th.weak) } else { Stroke::NONE },
+                underline: if link && f & MISSING == 0 { Stroke::new(1.0, th.link.gamma_multiply(0.5)) } else { Stroke::NONE },
                 ..Default::default()
             }
         };
@@ -381,6 +426,15 @@ impl Layout {
         job.wrap.max_width = (self.width - v.x - 4.0).max(40.0);
         let mut segs = vec![];
         let mut dc = 0usize;
+        if let (true, Some(no)) = (self.opts.heading_numbers, &l.heading_no) {
+            let t = format!("{no}  ");
+            let k = t.chars().count();
+            let mut f = fmt(0);
+            f.color = th.weak;
+            job.append(&t, 0.0, f);
+            segs.push(Seg { src: content..content, disp: 0..k, shown: false });
+            dc = k;
+        }
         let mut a = 0;
         while a < n {
             let f = st[a];
@@ -408,7 +462,7 @@ impl Layout {
             }
             fo.layout_job(job)
         });
-        Built { galley, segs }
+        Built { galley, segs, links }
     }
 }
 

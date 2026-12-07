@@ -20,19 +20,24 @@ use md_core::live::commands::{self, prev_char, word_at, word_left, word_right};
 use md_core::live::syntax::{LineKind, Marker, Structure};
 use md_core::live::{Doc, EditKind, Sel};
 
-use layout::{Caches, Layout, LayoutParams, QUOTE_W};
+use layout::{Caches, Layout, LayoutParams, Opts, QUOTE_W};
 
 use crate::theme::Theme;
+use crate::{StaticHeading, StaticLayout, StaticLink};
 
 pub use md_core::live as model;
 
 pub struct LiveOutput {
     pub changed: bool,
     pub response: egui::Response,
+    /// lien cliqué (Cmd/Ctrl+clic, ou clic simple en lecture seule)
+    pub link_clicked: Option<String>,
+    /// lien wiki cliqué : cible brute (`note#section`)
+    pub wikilink_clicked: Option<String>,
 }
 
-/// Clé de validité d'une mise en page : texte, sélection, focus, largeur, thème.
-type LayKey = (u64, Sel, bool, u32, u32, bool);
+/// Clé de validité d'une mise en page : texte, sélection, révélation, largeur, thème, numéros de titres.
+type LayKey = (u64, Sel, bool, u32, u32, bool, bool);
 
 pub struct LiveEditor {
     pub doc: Doc,
@@ -47,6 +52,8 @@ pub struct LiveEditor {
     /// (version du texte, structure, copie du texte)
     st: Option<(u64, Rc<Structure>, Rc<str>)>,
     lay: Option<(LayKey, Layout)>,
+    read_only: bool,
+    opts: Opts,
 }
 
 /// Contexte de mise en page d'une frame.
@@ -68,7 +75,26 @@ impl LiveEditor {
             caches: Default::default(),
             st: None,
             lay: None,
+            read_only: false,
+            opts: Opts::default(),
         }
+    }
+
+    /// Lecture seule : pas de caret ni de syntaxe révélée ; sélection et copie possibles ;
+    /// un clic simple suit les liens ; les cases ne se cochent pas.
+    pub fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+    }
+
+    /// Numéros de section (`1.2.3`) devant les titres (affichés, jamais écrits dans le texte).
+    pub fn set_heading_numbers(&mut self, on: bool) {
+        self.opts.heading_numbers = on;
+    }
+
+    /// Existence de la cible d'un lien wiki (`note#section`) : une cible absente est atténuée.
+    pub fn set_wiki_exists(&mut self, f: impl Fn(&str) -> bool + 'static) {
+        self.opts.wiki_exists = Some(Rc::new(f));
+        self.lay = None;
     }
 
     pub fn id_salt(mut self, salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
@@ -101,7 +127,8 @@ impl LiveEditor {
     }
 
     fn key(&self, f: &Frame) -> LayKey {
-        (self.doc.version, self.doc.sel, f.focused, f.width.to_bits(), f.th.base.to_bits(), f.th.dark)
+        let reveal = f.focused && !self.read_only;
+        (self.doc.version, self.doc.sel, reveal, f.width.to_bits(), f.th.base.to_bits(), f.th.dark, self.opts.heading_numbers)
     }
 
     /// Mise en page valide pour l'état actuel : celle passée en argument si elle l'est encore, sinon une nouvelle.
@@ -113,8 +140,8 @@ impl LiveEditor {
             }
             // seule la sélection (ou le focus) a changé : mise à jour partielle
             let (k, lay) = p;
-            if (k.0, k.3, k.4, k.5) == (key.0, key.3, key.4, key.5) {
-                return (key, lay.reselect(self.doc.sel, f.focused));
+            if (k.0, k.3, k.4, k.5, k.6) == (key.0, key.3, key.4, key.5, key.6) {
+                return (key, lay.reselect(self.doc.sel, key.2));
             }
         }
         let (st, text) = self.sync_structure();
@@ -123,10 +150,11 @@ impl LiveEditor {
             text,
             st,
             sel: self.doc.sel,
-            focused: f.focused,
+            focused: key.2,
             width: f.width,
             th: f.th,
             caches: self.caches.clone(),
+            opts: self.opts.clone(),
         });
         (key, lay)
     }
@@ -145,8 +173,18 @@ impl LiveEditor {
 
         let (rect, _) = ui.allocate_exact_size(vec2(width, lay.height.max(th.base * 2.0)), Sense::hover());
         let resp = ui.interact(rect, id, Sense::click_and_drag());
+        // Cmd/Ctrl tenu (état courant ou modificateurs de l'appui) : suivre le lien
+        let cmd = ui.input(|i| {
+            i.modifiers.command
+                || i.events.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, modifiers, .. } if modifiers.command))
+        });
+        let follow = cmd || self.read_only;
+        let mut link_clicked = None;
+        let mut wikilink_clicked = None;
+        let hover_link = resp.hover_pos().and_then(|p| lay.link_at(lay.src_at((p - origin).to_vec2())));
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::Text);
+            let icon = if follow && hover_link.is_some() { CursorIcon::PointingHand } else { CursorIcon::Text };
+            ui.ctx().set_cursor_icon(icon);
         }
 
         let version0 = self.doc.version;
@@ -164,8 +202,11 @@ impl LiveEditor {
         if let Some(p) = pointer {
             let local = p - origin;
             if pressed && resp.hovered() {
-                if let Some(at) = task_hit(&lay, local, &th) {
+                let task = if self.read_only { None } else { task_hit(&lay, local, &th) };
+                if let Some(at) = task {
                     commands::toggle_task(&mut self.doc, at, now);
+                } else if let (true, Some((url, wiki))) = (follow, hover_link.clone()) {
+                    if wiki { wikilink_clicked = Some(url) } else { link_clicked = Some(url) }
                 } else {
                     let b = lay.src_at(local.to_vec2());
                     self.doc.set_sel(if shift { Sel::new(self.doc.sel.anchor, b) } else { Sel::caret(b) });
@@ -212,6 +253,16 @@ impl LiveEditor {
                 // un événement précédent a pu changer le texte : la structure doit suivre
                 kl = self.layout(&f, Some(kl));
                 let lay = &kl.1;
+                if self.read_only {
+                    match ev {
+                        Event::Copy if !self.doc.sel.is_empty() => ui.ctx().copy_text(self.doc.selected().to_string()),
+                        Event::Key { key: Key::A, pressed: true, modifiers, .. } if modifiers.command => {
+                            self.doc.set_sel(Sel::new(0, self.doc.text.len()))
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
                 match ev {
                     Event::Text(t) if self.preedit.is_none() => self.doc.insert(&t, EditKind::Typing, now),
                     Event::Copy => {
@@ -245,20 +296,62 @@ impl LiveEditor {
             ui.ctx().request_repaint();
         }
 
-        self.paint(ui, &kl.1, rect, &th, focused, moved);
+        let first = kl.1.line_at_y(clip.min.y - origin.y);
+        let last = kl.1.line_at_y(clip.max.y - origin.y);
+        self.paint(ui, &kl.1, rect, &th, first..=last, focused, moved);
         self.lay = Some(kl);
-        LiveOutput { changed, response: resp }
+        LiveOutput { changed, response: resp, link_clicked, wikilink_clicked }
     }
 
-    fn paint(&self, ui: &Ui, lay: &Layout, rect: Rect, th: &Theme, focused: bool, moved: bool) {
+    /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
+    /// de l'`ui` : point d'entrée de l'export PDF. Renvoie la position des titres et des liens.
+    pub fn show_static(&mut self, ui: &mut Ui) -> StaticLayout {
+        let th = Theme::from_ui(ui);
+        let width = ui.available_width();
+        let (st, text) = self.sync_structure();
+        let mut lay = Layout::new(LayoutParams {
+            ctx: ui.ctx(),
+            text,
+            st,
+            sel: Sel::default(),
+            focused: false,
+            width,
+            th: &th,
+            caches: self.caches.clone(),
+            opts: self.opts.clone(),
+        });
+        lay.prepare(0.0..f32::INFINITY);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, lay.height), Sense::hover());
+        let n = lay.views.len();
+        self.paint(ui, &lay, rect, &th, 0..=n - 1, false, false);
+        let origin = rect.min.to_vec2();
+        let mut out = StaticLayout { height: lay.height, ..Default::default() };
+        for i in 0..n {
+            let l = &lay.st.lines[i];
+            let o = (origin + lay.origin(i)).to_pos2();
+            if let LineKind::Heading(level) = l.kind {
+                // texte affiché, sans numéro ni syntaxe masquée
+                let b = lay.built(i);
+                let text: String = b.segs.iter().filter(|s| s.shown).map(|s| &lay.text[s.src.clone()]).collect();
+                out.headings.push(StaticHeading { level, text: text.trim().to_string(), y: o.y - rect.min.y });
+            }
+            let b = lay.built(i);
+            for (r, url, _) in &b.links {
+                for rr in range_rects(&lay, i, r.start, r.end) {
+                    out.links.push(StaticLink { rect: rr.translate(o.to_vec2()), url: url.clone() });
+                }
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&self, ui: &Ui, lay: &Layout, rect: Rect, th: &Theme, lines: std::ops::RangeInclusive<usize>, focused: bool, moved: bool) {
         let painter = ui.painter_at(rect.expand(2.0));
         let origin = rect.min.to_vec2();
-        let clip = ui.clip_rect();
         let sel = self.doc.sel;
         let width = rect.width();
-        let first = lay.line_at_y(clip.min.y - origin.y);
-        let last = lay.line_at_y(clip.max.y - origin.y);
-        for i in first..=last {
+        for i in lines {
             let l = &lay.st.lines[i];
             let v = &lay.views[i];
             let o = origin + lay.origin(i);
@@ -311,7 +404,7 @@ impl LiveEditor {
             }
         }
 
-        if focused {
+        if focused && !self.read_only {
             let cr = lay.caret_rect(sel.head).translate(origin);
             let cr = Rect::from_min_max(cr.min, pos2(cr.min.x + 1.5, cr.max.y));
             painter.rect_filled(cr, 0.0, th.text);
@@ -375,6 +468,9 @@ impl LiveEditor {
                 };
                 go(&mut self.doc, p, m.shift);
                 self.desired_x = None;
+            }
+            Key::ArrowUp | Key::ArrowDown if m.alt && !m.command => {
+                commands::move_lines(&mut self.doc, key == Key::ArrowUp, now);
             }
             Key::ArrowUp | Key::ArrowDown => {
                 let up = key == Key::ArrowUp;
@@ -489,22 +585,33 @@ fn paint_checkbox(p: &egui::Painter, c: Pos2, done: bool, th: &Theme) {
     }
 }
 
-/// Surligne les octets `[a, b]` de la ligne `i` (rangée par rangée du galley).
-#[allow(clippy::too_many_arguments)]
-fn paint_range(p: &egui::Painter, lay: &Layout, i: usize, a: usize, b: usize, past_end: bool, o: Pos2, fill: Color32) {
+/// Rectangles (relatifs au galley) couvrant les octets `[a, b]` de la ligne `i`, rangée par rangée.
+fn range_rects(lay: &Layout, i: usize, a: usize, b: usize) -> Vec<Rect> {
     let g = lay.galley(i);
     let (ca, cb) = (CCursor::new(lay.disp_of(i, a)), CCursor::new(lay.disp_of(i, b)));
     let (ra, rb) = (g.layout_from_cursor(ca).row, g.layout_from_cursor(cb).row);
     let (pa, pb) = (g.pos_from_cursor(ca), g.pos_from_cursor(cb));
-    for row in ra..=rb {
-        let rr = g.rows[row].rect();
-        let x0 = if row == ra { pa.min.x } else { rr.min.x };
-        let mut x1 = if row == rb { pb.min.x } else { rr.max.x };
-        if row == rb && past_end {
-            x1 += 6.0;
+    (ra..=rb)
+        .map(|row| {
+            let rr = g.rows[row].rect();
+            let x0 = if row == ra { pa.min.x } else { rr.min.x };
+            let x1 = if row == rb { pb.min.x } else { rr.max.x };
+            Rect::from_min_max(pos2(x0, rr.min.y), pos2(x1.max(x0), rr.max.y))
+        })
+        .collect()
+}
+
+/// Surligne les octets `[a, b]` de la ligne `i` (`past_end` : la sélection continue après la ligne).
+#[allow(clippy::too_many_arguments)]
+fn paint_range(p: &egui::Painter, lay: &Layout, i: usize, a: usize, b: usize, past_end: bool, o: Pos2, fill: Color32) {
+    let rects = range_rects(lay, i, a, b);
+    let n = rects.len();
+    for (k, mut r) in rects.into_iter().enumerate() {
+        if k + 1 == n && past_end {
+            r.max.x += 6.0;
         }
-        if x1 > x0 {
-            p.rect_filled(Rect::from_min_max(pos2(x0, rr.min.y), pos2(x1, rr.max.y)).translate(o.to_vec2()), 0.0, fill);
+        if r.width() > 0.0 {
+            p.rect_filled(r.translate(o.to_vec2()), 0.0, fill);
         }
     }
 }

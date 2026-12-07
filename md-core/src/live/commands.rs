@@ -218,6 +218,39 @@ pub fn toggle_wrap(d: &mut Doc, m: &str, now: f64) {
     }
 }
 
+/// Alt+↑ / Alt+↓ : déplace les lignes couvertes par la sélection d'une ligne vers le haut ou le bas
+/// (la sélection les suit). Une sélection qui s'arrête au début d'une ligne n'emporte pas cette ligne.
+pub fn move_lines(d: &mut Doc, up: bool, now: f64) -> bool {
+    let (s, mut e) = (d.sel.min(), d.sel.max());
+    if e > s && d.line_start(e) == e {
+        e -= 1;
+    }
+    let (a, b) = (d.line_start(s), d.line_end(e));
+    let block = d.text[a..b].to_string();
+    let shift: isize;
+    let change = if up {
+        if a == 0 {
+            return false;
+        }
+        let pa = d.line_start(a - 1);
+        let prev = &d.text[pa..a - 1];
+        shift = -(prev.len() as isize + 1);
+        Change::new(pa..b, format!("{block}\n{prev}"))
+    } else {
+        if b >= d.text.len() {
+            return false;
+        }
+        let nb = d.line_end(b + 1);
+        let next = &d.text[b + 1..nb];
+        shift = next.len() as isize + 1;
+        Change::new(a..nb, format!("{next}\n{block}"))
+    };
+    let m = |p: usize| (p as isize + shift) as usize;
+    let sel = Sel::new(m(d.sel.anchor), m(d.sel.head));
+    d.apply(vec![change], Some(sel), EditKind::Other, now);
+    true
+}
+
 /// Longueur du dernier `> ` d'un préfixe de citation.
 fn quote_last_len(prefix: &str) -> usize {
     let t = prefix.trim_end_matches(' ');
@@ -276,6 +309,27 @@ mod tests {
         assert_eq!(d.text, "- a\n  - b\n  - c");
         d.undo();
         assert_eq!(d.text, "- a\n- b\n- c");
+    }
+
+    #[test]
+    fn move_lines_up_and_down() {
+        let mut d = Doc::new("a\nb\nc\nd");
+        d.sel = Sel::new(2, 5); // « b » et « c » (la sélection finit dans « c »)
+        assert!(move_lines(&mut d, true, 0.0));
+        assert_eq!(d.text, "b\nc\na\nd");
+        assert_eq!(d.selected(), "b\nc");
+        assert!(!move_lines(&mut d, true, 0.0));
+        assert!(move_lines(&mut d, false, 0.0));
+        assert!(move_lines(&mut d, false, 0.0));
+        assert_eq!(d.text, "a\nd\nb\nc");
+        assert!(!move_lines(&mut d, false, 0.0));
+        d.undo();
+        assert_eq!(d.text, "a\nb\nc\nd");
+        // une sélection qui s'arrête au début d'une ligne ne l'emporte pas
+        let mut d = Doc::new("a\nb\nc");
+        d.sel = Sel::new(0, 2);
+        move_lines(&mut d, false, 0.0);
+        assert_eq!(d.text, "b\na\nc");
     }
 
     #[test]
