@@ -299,8 +299,16 @@ impl MarkdownEditor {
     }
 
     /// Nombre de titres du texte.
-    pub fn heading_count(&mut self) -> usize {
-        self.structure().lines.iter().filter(|l| l.heading_no.is_some()).count()
+    pub fn heading_count(&self) -> usize {
+        self.with_structure(|st| st.lines.iter().filter(|l| l.heading_no.is_some()).count())
+    }
+
+    /// La structure à jour (celle en cache si le texte n'a pas changé, sinon calculée pour l'occasion).
+    fn with_structure<R>(&self, f: impl FnOnce(&Structure) -> R) -> R {
+        match &self.st {
+            Some((v, st, _)) if *v == self.doc.version => f(st),
+            _ => f(&Structure::with_numbering(&self.doc.text, &self.numbering_start)),
+        }
     }
 
     /// Rangs (globaux, comme `TocItem::index`) des titres dont la section est repliée.
@@ -370,8 +378,8 @@ impl MarkdownEditor {
     }
 
     /// État de la numérotation à la fin du texte (pour numéroter ce qui suit).
-    pub fn numbering_end(&mut self) -> md_core::NumberingState {
-        self.structure().numbering_end()
+    pub fn numbering_end(&self) -> md_core::NumberingState {
+        self.with_structure(|st| st.numbering_end())
     }
 
     /// Dossier des chemins relatifs (images).

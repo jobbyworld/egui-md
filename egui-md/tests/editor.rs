@@ -522,7 +522,7 @@ fn sections_fold_and_unfold() {
     let mut h = harness(md);
     h.state_mut().set_fold_sections(true);
     h.run();
-    assert_eq!(h.state_mut().heading_count(), 3);
+    assert_eq!(h.state().heading_count(), 3);
     let full = h.state().toc_items();
     assert_eq!(full.iter().map(|t| t.number.as_str()).collect::<Vec<_>>(), ["1", "1.1", "2"]);
     assert_eq!(full.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Un", "Sous", "Deux"]);
