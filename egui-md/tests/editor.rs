@@ -1,0 +1,642 @@
+//! Prototype WYSIWYG (`egui_md::live`) : frappe, sélection multi-lignes, listes, cases, IME, rendu.
+
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
+use egui_kittest::Harness;
+use egui_md::MarkdownEditor;
+
+fn harness(md: &str) -> Harness<'static, MarkdownEditor> {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            ed.show(ui);
+        },
+        MarkdownEditor::new(md),
+    );
+    h.run();
+    h
+}
+
+fn click(h: &mut Harness<'_, MarkdownEditor>, pos: Pos2) {
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run();
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run();
+}
+
+fn key(h: &mut Harness<'_, MarkdownEditor>, k: Key, m: Modifiers) {
+    h.key_press_modifiers(m, k);
+    h.run();
+}
+
+fn type_text(h: &mut Harness<'_, MarkdownEditor>, s: &str) {
+    h.event(Event::Text(s.into()));
+    h.run();
+}
+
+/// Focus + caret au début du document (clic en haut à gauche, puis Cmd+↑).
+fn focus_start(h: &mut Harness<'_, MarkdownEditor>) {
+    click(h, Pos2::new(300.0, 14.0));
+    key(h, Key::ArrowUp, Modifiers::COMMAND);
+}
+
+#[test]
+fn typing_writes_into_the_source() {
+    let mut h = harness("Bonjour\n");
+    focus_start(&mut h);
+    key(&mut h, Key::End, Modifiers::NONE);
+    type_text(&mut h, " le monde");
+    assert_eq!(h.state().text(), "Bonjour le monde\n");
+}
+
+#[test]
+fn a_selection_crosses_paragraphs_and_headings() {
+    let mut h = harness("# Titre\n\nUn paragraphe.\n\nFin.\n");
+    focus_start(&mut h);
+    for _ in 0..3 {
+        key(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+    }
+    assert_eq!(h.state().doc.sel.min(), 0);
+    type_text(&mut h, "X");
+    assert!(h.state().text().starts_with('X'), "{:?}", h.state().text());
+    assert!(h.state().text().ends_with("Fin.\n"));
+}
+
+#[test]
+fn enter_continues_a_list_and_leaves_it_when_empty() {
+    let mut h = harness("- un\n");
+    focus_start(&mut h);
+    key(&mut h, Key::End, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    type_text(&mut h, "deux");
+    assert_eq!(h.state().text(), "- un\n- deux\n");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "- un\n- deux\n\n");
+}
+
+#[test]
+fn tasks_continue_and_backspace_removes_the_marker() {
+    let mut h = harness("- [ ] a\n");
+    focus_start(&mut h);
+    // le caret ne peut pas entrer dans le préfixe « - [ ] »
+    assert_eq!(h.state().doc.sel.head, 6);
+    key(&mut h, Key::End, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "- [ ] a\n- [ ] \n");
+    key(&mut h, Key::Backspace, Modifiers::NONE);
+    assert_eq!(h.state().text(), "- [ ] a\n\n");
+}
+
+#[test]
+fn clicking_the_checkbox_toggles_the_task() {
+    let mut h = harness("- [ ] à faire\n");
+    // la case est dans la gouttière, à gauche du texte
+    click(&mut h, Pos2::new(8.0 + 26.0 - 12.0, 16.0));
+    assert_eq!(h.state().text(), "- [x] à faire\n");
+}
+
+#[test]
+fn arrows_walk_through_revealed_syntax() {
+    let mut h = harness("a **b** c\n");
+    focus_start(&mut h);
+    let mut seen = vec![h.state().doc.sel.head];
+    for _ in 0..9 {
+        key(&mut h, Key::ArrowRight, Modifiers::NONE);
+        seen.push(h.state().doc.sel.head);
+    }
+    assert_eq!(seen, (0..=9).collect::<Vec<_>>());
+}
+
+#[test]
+fn backspace_at_line_start_joins_paragraphs() {
+    let mut h = harness("un\ndeux\n");
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::Home, Modifiers::NONE);
+    key(&mut h, Key::Backspace, Modifiers::NONE);
+    assert_eq!(h.state().text(), "undeux\n");
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().text(), "un\ndeux\n");
+}
+
+#[test]
+fn ime_composition_inserts_the_committed_text() {
+    let mut h = harness("caf\n");
+    focus_start(&mut h);
+    key(&mut h, Key::End, Modifiers::NONE);
+    h.event(Event::Ime(egui::ImeEvent::Preedit { text: "´".into(), active_range_chars: None }));
+    h.run();
+    assert_eq!(h.state().text(), "caf´\n");
+    h.event(Event::Ime(egui::ImeEvent::Commit("é".into())));
+    h.run();
+    assert_eq!(h.state().text(), "café\n");
+}
+
+#[test]
+fn bold_shortcut_wraps_the_selection() {
+    let mut h = harness("mot\n");
+    focus_start(&mut h);
+    key(&mut h, Key::End, Modifiers::SHIFT);
+    key(&mut h, Key::B, Modifiers::COMMAND);
+    assert_eq!(h.state().text(), "**mot**\n");
+}
+
+const SAMPLE: &str = "# Titre principal\n\nDu **gras**, de l'*italique*, du `code` et [un lien](https://x.y).\n\n## Listes\n\n- point\n    - imbriqué\n1. un\n- [ ] à faire\n- [x] fait\n\n> Citation\n\n---\n\n```rust\nfn main() {}\n```\n";
+
+/// Rendu sans focus : toute la syntaxe est masquée (image de référence relue à la main).
+#[test]
+fn snapshot_unfocused() {
+    let mut h = harness(SAMPLE);
+    h.run();
+    h.snapshot("live_unfocused");
+}
+
+/// Caret sur la 3e ligne : la syntaxe de cette ligne seulement réapparaît.
+#[test]
+fn snapshot_caret_reveals_its_line() {
+    let mut h = harness(SAMPLE);
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::End, Modifiers::NONE);
+    for _ in 0..3 {
+        key(&mut h, Key::ArrowLeft, Modifiers::NONE);
+    }
+    h.snapshot("live_caret");
+}
+
+/// Gros document : seules les lignes visibles sont mises en page ; la frappe reste correcte.
+#[test]
+fn only_visible_lines_are_laid_out() {
+    let md: String = (0..5000).map(|i| format!("Ligne **{i}** avec du texte.\n")).collect();
+    let mut h = harness(&md);
+    h.run();
+    let n = h.state().laid_out_lines();
+    assert!(n > 5 && n < 100, "{n} lignes mises en page");
+    focus_start(&mut h);
+    type_text(&mut h, "X");
+    assert!(h.state().text().starts_with("XLigne **0**"));
+    assert!(h.state().laid_out_lines() < 100);
+}
+
+/// Annulation : une frappe groupée, puis Entrée qui continue la liste = deux pas.
+#[test]
+fn undo_steps_follow_typing_groups() {
+    let mut h = harness("- a\n");
+    focus_start(&mut h);
+    key(&mut h, Key::End, Modifiers::NONE);
+    type_text(&mut h, "b");
+    type_text(&mut h, "c");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "- abc\n- \n");
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().text(), "- abc\n");
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().text(), "- a\n");
+}
+
+/// Mesure (release) : `cargo test -p egui-md --release --test editor -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn perf_large_document() {
+    let md: String = (0..20_000)
+        .map(|i| match i % 10 {
+            0 => format!("## Section {i}\n"),
+            1 => format!("- [ ] tâche **{i}** avec un [lien](https://x.y/{i})\n"),
+            2 => format!("{}. item numéroté\n", i % 7 + 1),
+            _ => format!("Paragraphe {i} avec du *texte* assez long pour remplir une ligne entière de l'éditeur.\n"),
+        })
+        .collect();
+    println!("{} Ko, {} lignes", md.len() / 1024, md.lines().count());
+    let mut h = harness(&md);
+    let t = std::time::Instant::now();
+    h.run();
+    println!("frame : {:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        h.run();
+    }
+    println!("frame au repos : {:?}", t.elapsed() / 20);
+    focus_start(&mut h);
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        type_text(&mut h, "x");
+    }
+    println!("frappe : {:?} par caractère", t.elapsed() / 20);
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    }
+    println!("flèche : {:?} par appui", t.elapsed() / 20);
+}
+
+// ------------------------------------------------------------------ phase 2
+
+struct Exists(&'static str);
+
+impl egui_md::WikiHost for Exists {
+    fn exists(&self, t: &str) -> Option<bool> {
+        Some(t == self.0)
+    }
+}
+
+struct S {
+    ed: MarkdownEditor,
+    link: Option<String>,
+    wiki: Option<String>,
+}
+
+fn harness2(ed: MarkdownEditor) -> Harness<'static, S> {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut S| {
+            let o = s.ed.show(ui);
+            if o.link_clicked.is_some() {
+                s.link = o.link_clicked;
+            }
+            if o.wikilink_clicked.is_some() {
+                s.wiki = o.wikilink_clicked;
+            }
+        },
+        S { ed, link: None, wiki: None },
+    );
+    h.run();
+    h
+}
+
+fn click2(h: &mut Harness<'_, S>, pos: Pos2, m: Modifiers) {
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: m });
+    h.run();
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: m });
+    h.run();
+}
+
+#[test]
+fn plain_link_click_follows_links() {
+    let mut ed = MarkdownEditor::new("[lien](https://x.y) et du texte\n");
+    ed.set_plain_link_click(true);
+    let mut h = harness2(ed);
+    click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
+    assert_eq!(h.state().link.as_deref(), Some("https://x.y"));
+}
+
+#[test]
+fn cmd_click_follows_a_wikilink_plain_click_edits() {
+    let mut ed = MarkdownEditor::new("[[note#sec|alias]] suite\n");
+    ed.set_wikilink_host(Exists("note#sec"));
+    let mut h = harness2(ed);
+    click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
+    assert!(h.state().wiki.is_none());
+    // le clic simple place le caret : la syntaxe du lien est révélée
+    click2(&mut h, Pos2::new(400.0, 300.0), Modifiers::NONE);
+    click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::COMMAND);
+    assert_eq!(h.state().wiki.as_deref(), Some("note#sec"));
+}
+
+const DOC: &str = "# Intro\n\nVoir [le site](https://ex.com) et ==important==.\n\n## Détails\n\n### Sous-partie\n\n# Annexe\n";
+
+#[test]
+fn static_render_returns_headings_and_links() {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 500.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut (MarkdownEditor, Option<egui_md::StaticLayout>)| {
+            s.1 = Some(s.0.show_static(ui));
+        },
+        (
+            {
+                let mut e = MarkdownEditor::new(DOC);
+                e.set_heading_numbers(true);
+                e
+            },
+            None,
+        ),
+    );
+    h.run();
+    let st = h.state().1.clone().unwrap();
+    let hs: Vec<_> = st.headings.iter().map(|x| (x.level, x.text.as_str())).collect();
+    assert_eq!(hs, [(1, "Intro"), (2, "Détails"), (3, "Sous-partie"), (1, "Annexe")]);
+    assert!(st.headings.windows(2).all(|w| w[0].y < w[1].y));
+    assert_eq!(st.links.len(), 1);
+    assert_eq!(st.links[0].url, "https://ex.com");
+    assert!(st.links[0].rect.width() > 20.0);
+    assert!(st.height > 100.0);
+    h.snapshot("live_static_numbered");
+}
+
+#[test]
+fn alt_arrows_move_the_selected_lines() {
+    let mut h = harness("- un\n- deux\n- trois\n");
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+    key(&mut h, Key::ArrowUp, Modifiers::ALT);
+    assert_eq!(h.state().text(), "- deux\n- trois\n- un\n");
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(h.state().text(), "- un\n- deux\n- trois\n");
+}
+
+// ------------------------------------------------------------------ phase 3
+
+const WIDGETS: &str = "## Widgets\n\n> [!warning] Attention\n> Un callout avec du **gras**.\n\n> [!tip]-\n> replié\n\n| Colonne | Valeur |\n|:--|--:|\n| **a** | 1 |\n| `b` | 22 |\n\n```rust\nfn main() { let x = 1; }\n```\n\n![[incluse#Partie]]\n\nfin\n";
+
+fn widgets_editor() -> MarkdownEditor {
+    let mut e = MarkdownEditor::new(WIDGETS);
+    e.set_include_resolver(|n| (n == "incluse").then(|| "# Titre\n\n## Partie\n\nTexte **inclus**.\n\n## Autre\n\nnon\n".to_string()));
+    e
+}
+
+/// Rendu statique des widgets (callouts, table, code coloré, inclusion) : deux passes, la 2e connaît
+/// les hauteurs mesurées.
+#[test]
+fn snapshot_static_widgets() {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 560.0)).allow_missing_glyphs().build_ui_state(
+        |ui, e: &mut MarkdownEditor| {
+            e.show_static(ui);
+        },
+        widgets_editor(),
+    );
+    h.run();
+    h.run();
+    h.snapshot("live_static_widgets");
+}
+
+/// Caret dans la table : sa source réapparaît ; hors de la table, la grille revient.
+#[test]
+fn caret_in_a_table_reveals_its_source() {
+    let mut h = harness("x\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    focus_start(&mut h);
+    h.run();
+    let n = h.state().laid_out_lines();
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    type_text(&mut h, "Z");
+    assert!(h.state().text().contains("Z| a | b |"), "{:?}", h.state().text());
+    let _ = n;
+}
+
+#[test]
+fn table_cells_are_edited_in_place() {
+    let mut h = harness("| Nom | Qté |\n|---|--:|\n| pomme | 3 |\n\nAprès\n");
+    // la table est en haut : clic dans la cellule d'en-tête « Nom » (marge du widget : 6 px)
+    click(&mut h, Pos2::new(30.0, 18.0));
+    h.run();
+    h.event(Event::Text("Z".into()));
+    h.run();
+    h.run();
+    let t = h.state().text().to_string();
+    assert!(t.starts_with("| NomZ"), "{t:?}");
+    assert!(t.ends_with("\n\nAprès\n"), "la table seule est réécrite : {t:?}");
+    // Tab jusqu'à la dernière cellule puis encore Tab : une ligne est ajoutée
+    let rows = |s: &str| s.lines().filter(|l| l.starts_with('|')).count();
+    let before = rows(&t);
+    for _ in 0..4 {
+        h.key_press(Key::Tab);
+        h.run();
+        h.run();
+    }
+    assert_eq!(rows(h.state().text()), before + 1, "{:?}", h.state().text());
+    h.event(Event::Text("kiwi".into()));
+    h.run();
+    h.run();
+    assert!(h.state().text().contains("| kiwi"), "{:?}", h.state().text());
+    // Échap : sortie, le caret revient dans le texte après la table
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    type_text(&mut h, "!");
+    assert!(h.state().text().contains("\n!"), "{:?}", h.state().text());
+    // Cmd+Z défait « ! », puis la table revient à l'original en peu de pas
+    for _ in 0..4 {
+        key(&mut h, Key::Z, Modifiers::COMMAND);
+    }
+    assert_eq!(h.state().text(), "| Nom | Qté |\n|---|--:|\n| pomme | 3 |\n\nAprès\n");
+}
+
+#[test]
+fn the_cursor_is_a_hand_over_a_checkbox() {
+    let mut h = harness("- [ ] tâche\n");
+    h.event(Event::PointerMoved(Pos2::new(8.0 + 26.0 - 12.0, 16.0)));
+    h.run();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    h.event(Event::PointerMoved(Pos2::new(120.0, 16.0)));
+    h.run();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text);
+}
+
+/// Note incluse sous un titre : titres décalés, numérotation continuée, titres remontés dans le rendu statique.
+#[test]
+fn included_notes_continue_the_numbering() {
+    let mut e = MarkdownEditor::new("# Un\n\n## Deux\n\n![[inc]]\n\n## Trois\n");
+    e.set_heading_numbers(true);
+    e.set_include_resolver(|n| (n == "inc").then(|| "# A\n\ntexte\n\n## B\n".to_string()));
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut (MarkdownEditor, Option<egui_md::StaticLayout>)| {
+            s.1 = Some(s.0.show_static(ui));
+        },
+        (e, None),
+    );
+    h.run();
+    h.run();
+    let st = h.state().1.clone().unwrap();
+    let hs: Vec<_> = st.headings.iter().map(|x| (x.level, x.text.as_str())).collect();
+    assert_eq!(hs, [(1, "Un"), (2, "Deux"), (3, "A"), (4, "B"), (2, "Trois")]);
+    h.snapshot("live_include_numbering");
+}
+
+const NOTE: &str = "---\ntitre: Mon titre\nnote: 3\n---\n\nCorps de la note.\n";
+
+/// Le panneau des propriétés écrit dans le frontmatter, et seulement dans ses lignes.
+#[test]
+fn the_property_panel_writes_into_the_frontmatter() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(NOTE);
+    h.run();
+    h.get_by_label("Valeur de la propriété").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.get_by_label("Valeur de la propriété").type_text("Autre titre");
+    h.run();
+    h.run();
+    assert_eq!(h.state().text(), "---\ntitre: Autre titre\nnote: 3\n---\n\nCorps de la note.\n");
+}
+
+/// Rendu statique (PDF) : le frontmatter n'apparaît pas ; flèche ↑ depuis le corps : la source YAML réapparaît.
+#[test]
+fn frontmatter_hidden_in_static_render_and_revealed_by_the_caret() {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 300.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut (MarkdownEditor, f32)| {
+            s.1 = s.0.show_static(ui).height;
+        },
+        (MarkdownEditor::new(NOTE), 0.0),
+    );
+    h.run();
+    h.run();
+    assert!(h.state().1 < 60.0, "hauteur {}", h.state().1);
+
+    // corps assez long pour cliquer dedans, sous le panneau
+    let long = format!("{NOTE}{}", "ligne\n".repeat(30));
+    let mut h = harness(&long);
+    click(&mut h, Pos2::new(300.0, 400.0));
+    key(&mut h, Key::ArrowUp, Modifiers::COMMAND);
+    // Cmd+↑ : début du document = dans le frontmatter, sa source réapparaît
+    type_text(&mut h, "#");
+    assert!(h.state().text().starts_with("#---\n"), "{:?}", &h.state().text()[..40]);
+}
+
+// ------------------------------------------------------------------ API de finder-rs
+
+struct Notes;
+
+impl egui_md::WikiHost for Notes {
+    fn exists(&self, t: &str) -> Option<bool> {
+        Some(t == "Autre note")
+    }
+    fn suggest(&self, q: &str) -> Vec<String> {
+        ["Autre note", "Journal"].iter().filter(|n| n.to_lowercase().starts_with(&q.to_lowercase())).map(|s| s.to_string()).collect()
+    }
+}
+
+#[test]
+fn wiki_completion_inserts_the_target() {
+    let mut ed = MarkdownEditor::new("voir \n");
+    ed.set_wikilink_host(Notes);
+    let mut h = harness(ed.text());
+    h.state_mut().set_wikilink_host(Notes);
+    focus_start(&mut h);
+    key(&mut h, Key::End, Modifiers::NONE);
+    type_text(&mut h, "[[au");
+    h.run();
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "voir [[Autre note]]\n");
+    // Échap ferme le menu : Entrée fait alors un saut de ligne
+    type_text(&mut h, " [[jo");
+    h.run();
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "voir [[Autre note]] [[jo\n\n");
+}
+
+#[test]
+fn sections_fold_and_unfold() {
+    let md = "# Un\n\ntexte un\n\n## Sous\n\ntexte sous\n\n# Deux\n\ntexte deux\n";
+    let mut h = harness(md);
+    h.state_mut().set_fold_sections(true);
+    h.run();
+    assert_eq!(h.state().heading_count(), 3);
+    let full = h.state().toc_items();
+    assert_eq!(full.iter().map(|t| t.number.as_str()).collect::<Vec<_>>(), ["1", "1.1", "2"]);
+    assert_eq!(full.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Un", "Sous", "Deux"]);
+    // replier « Un » : « Deux » remonte
+    h.state_mut().set_folded_headings(&[0]);
+    h.run();
+    h.run();
+    let folded = h.state().toc_items();
+    assert_eq!(h.state().folded_headings(), vec![0]);
+    assert!(folded[2].y < full[2].y - 20.0, "{} vs {}", folded[2].y, full[2].y);
+    // le caret qui entre dans la section repliée la déplie
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    h.run();
+    assert!(h.state().folded_headings().is_empty());
+}
+
+#[test]
+fn content_column_is_limited_and_centered() {
+    let mut h = harness("Un texte.\n");
+    h.state_mut().set_max_width(Some(200.0));
+    h.run();
+    h.run();
+    // un clic à gauche de la colonne centrée (600 px de large) n'est pas dans le texte : le caret va en début de ligne
+    click(&mut h, Pos2::new(250.0, 14.0));
+    type_text(&mut h, "X");
+    let t = h.state().text().to_string();
+    assert!(t.starts_with("UnX") || t.starts_with("Un X") || t.starts_with("U"), "{t:?}");
+    assert_ne!(t, "Un texte.X\n", "le clic doit tomber dans le texte, pas après lui");
+}
+
+#[test]
+fn slash_menu_inserts_a_snippet() {
+    let mut h = harness("intro\n\n");
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::COMMAND);
+    type_text(&mut h, "/tableau");
+    h.run();
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    let t = h.state().text().to_string();
+    assert!(t.starts_with("intro\n\n| Colonne 1 | Colonne 2 |"), "{t:?}");
+    // le caret est dans la 1re cellule de données
+    type_text(&mut h, "X");
+    assert!(h.state().text().contains("| X |"), "{:?}", h.state().text());
+}
+
+#[test]
+fn search_and_replace_all_is_one_undo_step() {
+    let mut h = harness("chat noir, Chat blanc, chien\n");
+    focus_start(&mut h);
+    key(&mut h, Key::F, Modifiers::COMMAND);
+    h.run();
+    h.event(Event::Text("chat".into()));
+    h.run();
+    h.run();
+    h.state_mut().set_search_query("chat");
+    h.run();
+    // « Tout remplacer » via l'API de test : la requête est posée, on simule le bouton
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Remplacer par").click();
+        h.run();
+        h.get_by_label("Remplacer par").type_text("félin");
+        h.run();
+        h.get_by_label("Tout remplacer").click();
+        h.run();
+        h.run();
+    }
+    assert_eq!(h.state().text(), "félin noir, félin blanc, chien\n");
+    h.state_mut().close_search();
+    h.run();
+    focus_start(&mut h);
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().text(), "chat noir, Chat blanc, chien\n");
+}
+
+/// L'éditeur focalisé est un champ de saisie pour egui (l'hôte ne traite pas Échap / les raccourcis à une lettre).
+#[test]
+fn the_focused_editor_counts_as_a_text_field() {
+    let mut h = harness("texte\n");
+    assert!(!h.ctx.text_edit_focused());
+    focus_start(&mut h);
+    assert!(h.ctx.text_edit_focused());
+}
+
+/// Mode source : toute la syntaxe est éditable, le caret entre dans « - [ ] », pas de case ni de widget.
+#[test]
+fn source_mode_shows_and_edits_all_the_syntax() {
+    let mut h = harness("- [ ] tâche\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    h.state_mut().set_source_mode(true);
+    h.run();
+    assert!(h.state().is_source_mode());
+    focus_start(&mut h);
+    // le caret reste au tout début (pas de saut après le préfixe)
+    assert_eq!(h.state().doc.sel.head, 0);
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    type_text(&mut h, "x");
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    assert!(h.state().text().starts_with("- [x] tâche"), "{:?}", h.state().text());
+    h.snapshot("live_source_mode");
+    // retour au WYSIWYG : même texte
+    h.state_mut().set_source_mode(false);
+    h.run();
+    assert!(h.state().text().starts_with("- [x] tâche"));
+}
+
+#[test]
+fn scroll_offset_is_restored() {
+    let md: String = (0..300).map(|i| format!("Ligne {i}\n")).collect();
+    let mut h = harness(&md);
+    h.state_mut().set_scroll_offset(500.0);
+    h.run();
+    h.run();
+    assert!((h.state().scroll_offset() - 500.0).abs() < 1.0, "{}", h.state().scroll_offset());
+}

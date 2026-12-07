@@ -8,10 +8,7 @@
 //!
 //! Toutes les méthodes ont une implémentation par défaut : on ne surcharge que ce dont on a besoin.
 
-use crate::blocks::Cx;
-use crate::{Edit, widgets};
 use egui::{Color32, Id, Key, Margin, RichText, TextEdit, Ui};
-use md_core::Block;
 use md_core::frontmatter::{self as fm, Edit as FmEdit, Value};
 use std::collections::HashMap;
 
@@ -501,25 +498,36 @@ fn chips(ui: &mut Ui, cx: &PropCtx<'_>, items: &mut Vec<String>) -> bool {
 
 // ---------------------------------------------------------------- panneau
 
-pub fn show_frontmatter(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
-    let parsed = fm::read(&b.source);
-    if !parsed.present {
-        return widgets::show_raw(ui, cx.st, cx.th, b, path, cx.ed, "frontmatter");
-    }
-    let th = cx.th;
-    let ro = cx.st.read_only;
-    let host: std::rc::Rc<dyn PropertyHost> = cx
-        .st
-        .props
-        .clone()
-        .unwrap_or_else(|| std::rc::Rc::new(TypeMap::default()));
+
+/// Paramètres du panneau « Propriétés ».
+pub(crate) struct Panel<'a> {
+    pub th: &'a crate::theme::Theme,
+    pub read_only: bool,
+    pub host: std::rc::Rc<dyn PropertyHost>,
+    /// id de base (état des champs)
+    pub id: Id,
+    pub open: &'a mut bool,
+    /// bascule formulaire / source YAML (absente : pas de bouton)
+    pub raw: Option<&'a mut bool>,
+    pub error: &'a mut Option<String>,
+}
+
+/// Panneau des propriétés d'un frontmatter (`source` = bloc `---…---`) ; renvoie la nouvelle source si
+/// une propriété a été modifiée. `raw_edit` dessine l'éditeur de la source YAML en mode « source ».
+pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn FnMut(&mut Ui)) -> Option<String> {
+    let parsed = fm::read(source);
+    let th = p.th;
+    let ro = p.read_only;
+    let host = p.host.clone();
     if let Some(t) = host.today() {
         ui.data_mut(|d| d.insert_temp(Id::new("mdprop-today"), t));
     }
-    let raw_mode = cx.st.fm_raw.contains(&b.id);
-    let open = !*cx.st.folded.get(&b.id).unwrap_or(&false);
+    let raw_mode = p.raw.as_deref().copied().unwrap_or(false);
+    let open = *p.open;
+    let base = p.id;
     let mut edits: Vec<FmEdit> = vec![];
-
+    let mut raw_toggle = false;
+    let has_raw = p.raw.is_some();
     egui::Frame::new()
         .fill(th.code_bg)
         .corner_radius(6.0)
@@ -535,31 +543,25 @@ pub fn show_frontmatter(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                     )
                     .clicked()
                 {
-                    cx.st.folded.insert(b.id, open);
+                    *p.open = !open;
                 }
                 ui.label(
                     RichText::new(format!("Propriétés ({})", parsed.entries.len())).color(th.weak),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if raw_mode {
-                        "formulaire"
-                    } else {
-                        "source YAML"
-                    };
-                    if ui.small_button(label).clicked() {
-                        if raw_mode {
-                            cx.st.fm_raw.remove(&b.id);
-                        } else {
-                            cx.st.fm_raw.insert(b.id);
+                if has_raw {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if raw_mode { "formulaire" } else { "source YAML" };
+                        if ui.small_button(label).clicked() {
+                            raw_toggle = true;
                         }
-                    }
-                });
+                    });
+                }
             });
             if !open {
                 return;
             }
             if raw_mode {
-                widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "yaml");
+                raw_edit(ui);
                 return;
             }
             if let Some(w) = parsed.warnings.first() {
@@ -569,7 +571,7 @@ pub fn show_frontmatter(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                         .color(Color32::from_rgb(230, 150, 60)),
                 );
             }
-            if let Some(e) = &cx.st.fm_error {
+            if let Some(e) = &*p.error {
                 ui.label(
                     RichText::new(e)
                         .small()
@@ -583,7 +585,7 @@ pub fn show_frontmatter(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
             let full = ui.available_width();
             let val_w = (full - key_w - del_w - 2.0 * gap).max(140.0);
             for (i, e) in parsed.entries.iter().enumerate() {
-                let pid = crate::gid(("mdprop", b.id, i));
+                let pid = base.with(i);
                 ui.horizontal_top(|ui| {
                     // nom (renommage validé à la perte du focus)
                     ui.allocate_ui(egui::vec2(key_w, 0.0), |ui| {
@@ -672,42 +674,32 @@ pub fn show_frontmatter(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
                 });
             }
             if !ro {
-                add_row(ui, cx_state(cx), &host, b, &parsed, &mut edits);
+                add_row(ui, base.with("add"), &host, &parsed, &mut edits);
             }
         });
 
-    if !edits.is_empty() {
-        let fmt = |k: &str, v: &Value| host.format(k, &host.type_of(k, v), v);
-        match fm::apply_with(&b.source, &edits, &fmt) {
-            Ok(new_source) => {
-                cx.st.fm_error = None;
-                *cx.ed = Some(Edit::Source {
-                    path: path.to_vec(),
-                    new_source,
-                    caret: 0,
-                });
-            }
-            Err(e) => cx.st.fm_error = Some(e.to_string()),
+    if raw_toggle && let Some(r) = p.raw {
+        *r = !*r;
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let fmt = |k: &str, v: &Value| host.format(k, &host.type_of(k, v), v);
+    match fm::apply_with(source, &edits, &fmt) {
+        Ok(new_source) => {
+            *p.error = None;
+            Some(new_source)
+        }
+        Err(e) => {
+            *p.error = Some(e.to_string());
+            None
         }
     }
 }
 
-fn cx_state<'a>(cx: &'a mut Cx) -> &'a mut crate::State {
-    cx.st
-}
-
 /// Ligne « ajouter une propriété » : nom + Entrée, ou clic sur une propriété connue.
-fn add_row(
-    ui: &mut Ui,
-    st: &mut crate::State,
-    host: &std::rc::Rc<dyn PropertyHost>,
-    b: &Block,
-    parsed: &fm::Frontmatter,
-    edits: &mut Vec<FmEdit>,
-) {
-    let id = crate::gid(("mdprop-add", b.id));
+fn add_row(ui: &mut Ui, id: Id, host: &std::rc::Rc<dyn PropertyHost>, parsed: &fm::Frontmatter, edits: &mut Vec<FmEdit>) {
     let mut buf: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
-    let _ = st;
     ui.horizontal_wrapped(|ui| {
         let r = ui.add(
             TextEdit::singleline(&mut buf)

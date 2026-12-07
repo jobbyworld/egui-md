@@ -1,0 +1,729 @@
+//! Mise en page : une ligne source = un galley, construit à la demande (seules les lignes visibles
+//! ou visées par le caret sont mises en page) ; hauteurs mesurées gardées en cache, estimées sinon.
+//! La syntaxe est retirée du galley (ou atténuée si la sélection la touche) ; correspondance
+//! offset source ↔ caractère du galley par segments.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::hash::Hasher;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use egui::text::{CCursor, LayoutJob, TextFormat};
+use egui::{Color32, Context, FontId, Galley, Stroke, Vec2};
+use md_core::live::Sel;
+use md_core::live::syntax::{BOLD, CODE, ITAL, InlineCache, LINK, LineKind, MARK, STRIKE, Structure, WIKI, WidgetKind};
+
+use super::widgets;
+use crate::code::Highlighter;
+
+use crate::theme::Theme;
+
+/// Segment : plage source (octets absolus) ↔ plage du galley (caractères). Masqué : `disp` vide.
+#[derive(Clone, Debug)]
+pub struct Seg {
+    pub src: Range<usize>,
+    pub disp: Range<usize>,
+    pub shown: bool,
+}
+
+pub struct Built {
+    pub galley: Arc<Galley>,
+    /// segments dans l'ordre du galley ; `shown == false` et `disp` non vide : texte ajouté à
+    /// l'affichage (numéro de titre), sans source (`src` vide à sa position)
+    pub segs: Vec<Seg>,
+    /// liens de la ligne : plage source absolue, destination, lien wiki
+    pub links: Vec<(Range<usize>, String, bool)>,
+}
+
+/// Options d'affichage venant de l'éditeur.
+#[derive(Clone, Default)]
+pub struct Opts {
+    pub heading_numbers: bool,
+    /// existence de la cible d'un lien wiki (absente : lien atténué)
+    pub wiki_exists: Option<Rc<dyn Fn(&str) -> bool>>,
+    /// coloration des blocs de code
+    pub hl: Option<Rc<Highlighter>>,
+    /// frontmatter masqué (rendu statique / export)
+    pub hide_frontmatter: bool,
+    /// numéros de titres dans la marge (sinon devant le titre, dans le texte)
+    pub margin_numbers: bool,
+    pub fold_sections: bool,
+    /// sections repliées (rang global des titres) ; rang global du 1er titre du texte
+    pub folded: Rc<std::collections::BTreeSet<usize>>,
+    pub fold_base: usize,
+    /// mode source : toute la syntaxe visible, police à chasse fixe, ni widgets ni gouttière
+    pub source: bool,
+}
+
+/// Rôle d'une ligne vis-à-vis des blocs widgets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    Normal,
+    /// 1re ligne d'un widget non édité : le widget occupe toute la hauteur de la ligne
+    WidgetTop(usize),
+    /// ligne d'un widget non édité (ou d'un callout replié) : hauteur nulle
+    Hidden,
+    /// dernière ligne d'un widget en cours d'édition : aperçu sous la ligne (hauteur `extra`)
+    Preview(usize),
+}
+
+/// Position d'une ligne (relative au widget).
+#[derive(Clone, Debug)]
+pub struct LineView {
+    pub x: f32,
+    pub y: f32,
+    pub pad_top: f32,
+    pub h: f32,
+    /// syntaxe de la ligne visible (sélection sur la ligne / dans le bloc de code)
+    pub revealed: bool,
+    pub role: Role,
+    /// hauteur de l'aperçu sous la ligne (`Role::Preview`)
+    pub extra: f32,
+}
+
+/// Marge verticale autour d'un widget.
+pub const WIDGET_PAD: f32 = 6.0;
+
+const DIM: u16 = 1 << 8;
+const HIDE: u16 = 1 << 9;
+const MISSING: u16 = 1 << 10;
+pub const QUOTE_W: f32 = 18.0;
+pub const LIST_W: f32 = 26.0;
+
+/// Caches conservés d'une frame à l'autre.
+#[derive(Default)]
+pub struct Caches {
+    pub inline: InlineCache,
+    /// hauteur mesurée d'une ligne, par (texte, type, révélée, largeur…)
+    pub heights: HashMap<u64, f32>,
+    /// hauteur mesurée d'un widget, par (source, largeur, thème)
+    pub widget_h: HashMap<u64, f32>,
+}
+
+pub struct Layout {
+    pub text: Rc<str>,
+    pub st: Rc<Structure>,
+    pub views: Vec<LineView>,
+    pub height: f32,
+    built: Vec<OnceCell<Built>>,
+    ctx: Context,
+    th: Theme,
+    sel: Option<Sel>,
+    width: f32,
+    caches: Rc<RefCell<Caches>>,
+    opts: Opts,
+    /// widgets en cours d'édition (la sélection les touche)
+    wrev: Vec<bool>,
+    /// rang global du titre de chaque ligne ; titre replié qui cache la ligne
+    head_idx: Vec<Option<usize>>,
+    fold_by: Vec<Option<usize>>,
+}
+
+pub struct LayoutParams<'a> {
+    pub ctx: &'a Context,
+    pub text: Rc<str>,
+    pub st: Rc<Structure>,
+    pub sel: Sel,
+    pub focused: bool,
+    pub width: f32,
+    pub th: &'a Theme,
+    pub caches: Rc<RefCell<Caches>>,
+    pub opts: Opts,
+}
+
+impl Layout {
+    pub fn new(p: LayoutParams) -> Self {
+        let n = p.st.lines.len();
+        let mut lay = Layout {
+            text: p.text,
+            st: p.st,
+            views: Vec::with_capacity(n),
+            height: 0.0,
+            built: (0..n).map(|_| OnceCell::new()).collect(),
+            ctx: p.ctx.clone(),
+            th: p.th.clone(),
+            sel: p.focused.then_some(p.sel),
+            width: p.width,
+            caches: p.caches,
+            opts: p.opts,
+            wrev: vec![],
+            head_idx: vec![None; n],
+            fold_by: vec![None; n],
+        };
+        // rangs des titres et sections repliées
+        let mut ord = lay.opts.fold_base;
+        let mut fold: Option<(u8, usize)> = None;
+        for i in 0..n {
+            if let LineKind::Heading(h) = lay.st.lines[i].kind {
+                if fold.is_some_and(|(l, _)| h <= l) {
+                    fold = None;
+                }
+                lay.head_idx[i] = Some(ord);
+                lay.fold_by[i] = fold.map(|f| f.1);
+                if fold.is_none() && lay.opts.fold_sections && lay.opts.folded.contains(&ord) {
+                    fold = Some((h, ord));
+                }
+                ord += 1;
+            } else {
+                lay.fold_by[i] = fold.map(|f| f.1);
+            }
+        }
+        lay.wrev = (0..lay.st.widgets.len()).map(|k| lay.widget_revealed(k)).collect();
+        let caches = lay.caches.clone();
+        let c = caches.borrow();
+        for i in 0..n {
+            let v = lay.view(i, &c);
+            lay.views.push(v);
+        }
+        drop(c);
+        lay.place();
+        lay
+    }
+
+    fn widget_revealed(&self, k: usize) -> bool {
+        let r = &self.st.widgets[k].range;
+        self.touches(r.start, r.end)
+    }
+
+    /// Clé du cache de hauteur d'un widget.
+    pub fn widget_key(&self, k: usize) -> u64 {
+        let mut h = Fx::default();
+        h.write(self.text[self.st.widgets[k].range.clone()].as_bytes());
+        h.write_u64(self.width.to_bits() as u64);
+        h.write_u64(self.th.dark as u64);
+        h.finish()
+    }
+
+    fn widget_h(&self, k: usize, c: &Caches) -> f32 {
+        let w = &self.st.widgets[k];
+        c.widget_h.get(&self.widget_key(k)).copied().unwrap_or_else(|| widgets::estimate(&w.kind, &self.text[w.range.clone()], &self.th))
+    }
+
+    /// Rang global du titre de la ligne `i`.
+    pub fn heading_index(&self, i: usize) -> Option<usize> {
+        self.head_idx[i]
+    }
+
+    /// Titre replié qui cache la ligne `i`.
+    pub fn fold_owner(&self, i: usize) -> Option<usize> {
+        self.fold_by[i]
+    }
+
+    fn role(&self, i: usize) -> Role {
+        if self.opts.source {
+            return Role::Normal;
+        }
+        if self.fold_by[i].is_some() {
+            return Role::Hidden;
+        }
+        let Some(k) = self.st.lines[i].widget else { return Role::Normal };
+        let w = &self.st.widgets[k];
+        if self.opts.hide_frontmatter && w.kind == WidgetKind::Frontmatter {
+            return Role::Hidden;
+        }
+        let rev = self.wrev[k];
+        if widgets::replaces(&w.kind) {
+            if !rev {
+                return if i == w.lines.start { Role::WidgetTop(k) } else { Role::Hidden };
+            }
+            if widgets::previews(&w.kind) && i + 1 == w.lines.end {
+                return Role::Preview(k);
+            }
+        }
+        if let WidgetKind::Callout { fold: Some('-'), .. } = w.kind
+            && !rev
+            && i > w.lines.start
+        {
+            return Role::Hidden;
+        }
+        Role::Normal
+    }
+
+    /// Position et hauteur (mesurée en cache ou estimée) de la ligne `i`.
+    fn view(&self, i: usize, c: &Caches) -> LineView {
+        let th = &self.th;
+        let revealed = self.revealed(i);
+        let l = &self.st.lines[i];
+        let mut x = l.cls.quote as f32 * QUOTE_W;
+        if let Some(li) = &l.cls.list {
+            x += li.indent as f32 * th.base * 0.45 + LIST_W;
+        }
+        if l.is_code() {
+            x = 8.0;
+        }
+        let mut pad_top = match l.kind {
+            LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
+            _ => 0.0,
+        };
+        if self.opts.source {
+            x = 4.0;
+            pad_top = 0.0;
+        }
+        let role = self.role(i);
+        let mut v = LineView { x, y: 0.0, pad_top, h: 0.0, revealed, role, extra: 0.0 };
+        v.h = match role {
+            Role::Hidden => 0.0,
+            Role::WidgetTop(k) => self.widget_h(k, c) + 2.0 * WIDGET_PAD,
+            _ => c.heights.get(&self.height_key(i, &v)).copied().unwrap_or_else(|| self.estimate(i, &v)),
+        };
+        if let Role::Preview(k) = role {
+            v.extra = self.widget_h(k, c) + 2.0 * WIDGET_PAD;
+            v.h += v.extra;
+        }
+        v
+    }
+
+    fn revealed(&self, i: usize) -> bool {
+        if self.opts.source {
+            return true;
+        }
+        let l = &self.st.lines[i];
+        match l.kind {
+            LineKind::Code { block, .. } => {
+                let b = &self.st.code_blocks[block];
+                self.touches(b.start, b.end)
+            }
+            _ => self.touches(l.start, l.end),
+        }
+    }
+
+    /// Même texte et même largeur, autre sélection : seules les lignes dont la révélation change
+    /// (ancienne et nouvelle sélection, blocs de code) sont remises en page.
+    pub fn reselect(mut self, sel: Sel, focused: bool) -> Layout {
+        let old = self.sel;
+        self.sel = focused.then_some(sel);
+        let lines_of = |s: Option<Sel>, st: &Structure| s.map(|s| st.line_of(s.min())..=st.line_of(s.max()));
+        let (ro, rn) = (lines_of(old, &self.st), lines_of(self.sel, &self.st));
+        let wrev: Vec<bool> = (0..self.st.widgets.len()).map(|k| self.widget_revealed(k)).collect();
+        let changed_w: Vec<usize> = (0..wrev.len()).filter(|&k| wrev[k] != self.wrev[k]).collect();
+        self.wrev = wrev;
+        let caches = self.caches.clone();
+        let c = caches.borrow();
+        for i in 0..self.views.len() {
+            let in_sel = ro.as_ref().is_some_and(|r| r.contains(&i)) || rn.as_ref().is_some_and(|r| r.contains(&i));
+            let in_w = self.st.lines[i].widget.is_some_and(|k| changed_w.contains(&k));
+            if in_sel || in_w || self.revealed(i) != self.views[i].revealed {
+                self.built[i] = OnceCell::new();
+                self.views[i] = self.view(i, &c);
+            }
+        }
+        drop(c);
+        self.place();
+        self
+    }
+
+    fn touches(&self, a: usize, b: usize) -> bool {
+        if self.opts.source {
+            return true;
+        }
+        self.sel.is_some_and(|s| s.touches(a, b))
+    }
+
+    fn place(&mut self) {
+        let mut y = 0.0;
+        for v in &mut self.views {
+            v.y = y;
+            y += v.h;
+        }
+        self.height = y;
+    }
+
+    fn height_key(&self, i: usize, v: &LineView) -> u64 {
+        let l = &self.st.lines[i];
+        let mut h = Fx::default();
+        h.write(self.text[l.start..l.end].as_bytes());
+        let kind = match l.kind {
+            LineKind::Text => 1,
+            LineKind::Heading(n) => 10 + n as u64,
+            LineKind::Rule => 2,
+            LineKind::Blank => 3,
+            LineKind::Code { fence, .. } => 4 + fence as u64,
+            LineKind::Front => 6,
+        };
+        for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, self.opts.heading_numbers as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64] {
+            h.write_u64(x);
+        }
+        h.finish()
+    }
+
+    fn base_size(&self, i: usize) -> f32 {
+        if self.opts.source {
+            return self.th.mono.size;
+        }
+        match self.st.lines[i].kind {
+            LineKind::Heading(h) => self.th.heading_size(h as usize),
+            LineKind::Code { .. } => self.th.mono.size,
+            _ => self.th.base,
+        }
+    }
+
+    fn estimate(&self, i: usize, v: &LineView) -> f32 {
+        let l = &self.st.lines[i];
+        if matches!(l.kind, LineKind::Code { fence: true, .. }) && !v.revealed {
+            return 6.0;
+        }
+        let size = self.base_size(i);
+        let chars = self.text[l.content()..l.end].chars().count() as f32;
+        let rows = (chars * size * 0.5 / (self.width - v.x).max(40.0)).ceil().max(1.0);
+        v.pad_top + rows * size * 1.3 + self.pad_bottom(i)
+    }
+
+    fn pad_bottom(&self, i: usize) -> f32 {
+        if self.opts.source {
+            return 0.0;
+        }
+        match self.st.lines[i].kind {
+            LineKind::Heading(h) if h <= 2 => self.th.base * 0.3,
+            _ => 0.0,
+        }
+    }
+
+    /// Met en page les lignes de la plage verticale `y` (relative) et corrige les positions ;
+    /// recommence si les hauteurs mesurées déplacent la plage visible.
+    pub fn prepare(&mut self, y: Range<f32>) {
+        for _ in 0..4 {
+            let (a, b) = (self.line_at_y(y.start), self.line_at_y(y.end));
+            let mut moved = false;
+            for i in a..=b {
+                let h = self.measure(i);
+                if (h - self.views[i].h).abs() > 0.1 {
+                    self.views[i].h = h;
+                    moved = true;
+                }
+            }
+            if !moved {
+                return;
+            }
+            self.place();
+        }
+    }
+
+    /// Nombre de lignes déjà mises en page (tests de virtualisation).
+    pub fn built_count(&self) -> usize {
+        self.built.iter().filter(|c| c.get().is_some()).count()
+    }
+
+    fn measure(&self, i: usize) -> f32 {
+        let v = &self.views[i];
+        match v.role {
+            Role::Hidden | Role::WidgetTop(_) => return v.h,
+            _ => {}
+        }
+        let h = v.pad_top + self.built(i).galley.size().y + self.pad_bottom(i);
+        self.caches.borrow_mut().heights.insert(self.height_key(i, v), h);
+        h + v.extra
+    }
+
+    /// Rectangle (relatif) où dessiner le widget d'une ligne `WidgetTop` / `Preview`.
+    pub fn widget_rect(&self, i: usize) -> Option<(usize, egui::Rect)> {
+        let v = &self.views[i];
+        let (k, top, h) = match v.role {
+            Role::WidgetTop(k) => (k, v.y, v.h),
+            Role::Preview(k) => (k, v.y + v.h - v.extra, v.extra),
+            _ => return None,
+        };
+        let x = v.x.max(4.0);
+        Some((k, egui::Rect::from_min_size(egui::pos2(x, top + WIDGET_PAD), egui::vec2(self.width - x, (h - 2.0 * WIDGET_PAD).max(1.0)))))
+    }
+
+    /// Enregistre la hauteur mesurée d'un widget ; vrai si elle diffère de celle de la mise en page.
+    pub fn record_widget_h(&self, k: usize, h: f32, laid: f32) -> bool {
+        self.caches.borrow_mut().widget_h.insert(self.widget_key(k), h);
+        (h - laid).abs() > 0.5
+    }
+
+
+    pub fn origin(&self, i: usize) -> Vec2 {
+        let v = &self.views[i];
+        Vec2::new(v.x, v.y + v.pad_top)
+    }
+
+    /// Ligne contenant l'octet `b`.
+    pub fn line_of(&self, b: usize) -> usize {
+        self.st.line_of(b)
+    }
+
+    /// Ligne sous l'ordonnée `y` (relative).
+    pub fn line_at_y(&self, y: f32) -> usize {
+        self.views.partition_point(|v| v.y + v.h <= y).min(self.views.len() - 1)
+    }
+
+    pub fn built(&self, i: usize) -> &Built {
+        self.built[i].get_or_init(|| self.build(i))
+    }
+
+    pub fn galley(&self, i: usize) -> &Arc<Galley> {
+        &self.built(i).galley
+    }
+
+    /// Caractère du galley pour l'octet source `b` de la ligne `i`.
+    pub fn disp_of(&self, i: usize, b: usize) -> usize {
+        let bl = self.built(i);
+        for s in &bl.segs {
+            if s.shown && s.src.start <= b && b <= s.src.end {
+                return s.disp.start + self.text[s.src.start..b].chars().count();
+            }
+        }
+        for s in &bl.segs {
+            if s.src.start <= b && b < s.src.end {
+                return s.disp.start;
+            }
+        }
+        if b >= self.st.lines[i].end { bl.galley.end().index.0 } else { 0 }
+    }
+
+    /// Octet source pour le caractère `c` du galley de la ligne `i` (préférence : texte visible).
+    pub fn src_of(&self, i: usize, c: usize) -> usize {
+        let bl = self.built(i);
+        for s in &bl.segs {
+            if s.shown && s.disp.start <= c && c <= s.disp.end {
+                let k = c - s.disp.start;
+                let seg = &self.text[s.src.clone()];
+                return s.src.start + seg.char_indices().nth(k).map_or(seg.len(), |(o, _)| o);
+            }
+        }
+        for s in &bl.segs {
+            if !s.shown && s.disp.start <= c && c <= s.disp.end && !s.disp.is_empty() {
+                return s.src.start;
+            }
+        }
+        let l = &self.st.lines[i];
+        if c == 0 { if self.opts.source { l.start } else { l.content() } } else { l.end }
+    }
+
+    /// Lien sous l'octet `b` : (destination, lien wiki).
+    pub fn link_at(&self, b: usize) -> Option<(String, bool)> {
+        let i = self.line_of(b);
+        self.built(i).links.iter().find(|l| l.0.start <= b && b < l.0.end).map(|l| (l.1.clone(), l.2))
+    }
+
+    /// Octet source sous le point `p` (relatif au widget).
+    pub fn src_at(&self, p: Vec2) -> usize {
+        let i = self.line_at_y(p.y);
+        let c = self.galley(i).cursor_from_pos(p - self.origin(i));
+        self.src_of(i, c.index.0)
+    }
+
+    /// Rectangle du caret (relatif) à l'octet `b`.
+    pub fn caret_rect(&self, b: usize) -> egui::Rect {
+        let i = self.line_of(b);
+        let r = self.galley(i).pos_from_cursor(CCursor::new(self.disp_of(i, b)));
+        r.translate(self.origin(i))
+    }
+
+    fn build(&self, i: usize) -> Built {
+        let th = &self.th;
+        let text = &*self.text;
+        let l = &self.st.lines[i];
+        let v = &self.views[i];
+        let content = if self.opts.source { l.start } else { l.content() };
+        let revealed = v.revealed;
+
+        // style par octet du contenu
+        let n = l.end - content;
+        let mut st = vec![0u16; n];
+        let mut links = vec![];
+        let mut set = |a: usize, b: usize, f: u16| {
+            let (a, b) = (a.max(content), b.min(l.end));
+            for x in a..b.max(a) {
+                st[x - content] |= f;
+            }
+        };
+        let hide = if revealed { DIM } else { HIDE };
+        // en-tête de callout : `[!type]±` masqué, couleur du type, titre par défaut si vide
+        let mut callout: Option<(Color32, Option<&'static str>)> = None;
+        if let Some(k) = l.widget
+            && let WidgetKind::Callout { ty, title, .. } = &self.st.widgets[k].kind
+            && i == self.st.widgets[k].lines.start
+        {
+            let (color, default) = crate::style::callout_style(ty);
+            let s = &text[content..l.end];
+            let mut m = s.find(']').map_or(0, |x| x + 1);
+            if s[m..].starts_with(['+', '-']) {
+                m += 1;
+            }
+            m += s[m..].len() - s[m..].trim_start().len();
+            set(content, content + m, hide);
+            callout = Some((color, (title.is_empty() && !revealed).then_some(default)));
+        }
+        // couleurs de la coloration syntaxique d'une ligne de code
+        let colors = self.code_colors(i);
+        match &l.kind {
+            LineKind::Code { fence: true, .. } | LineKind::Rule => set(content, l.end, hide),
+            LineKind::Heading(_) => set(content, l.start + l.cls.heading.map_or(0, |h| h.1), hide),
+            _ => {}
+        }
+        if let Some(p) = l.para {
+            let pr = self.st.para_range(p);
+            let spans = self.caches.borrow_mut().inline.get(&text[pr.clone()]);
+            let off = pr.start;
+            for sp in spans.iter() {
+                let (a, b) = (sp.range.start + off, sp.range.end + off);
+                if a >= l.end || b <= content {
+                    continue;
+                }
+                let mut style = sp.style as u16;
+                if sp.style == WIKI
+                    && let (Some(f), Some(u)) = (&self.opts.wiki_exists, &sp.url)
+                    && !f(u)
+                {
+                    style |= MISSING;
+                }
+                set(a, b, style);
+                if let Some(u) = &sp.url {
+                    links.push((a..b, u.clone(), sp.style == WIKI));
+                }
+                let m = if self.touches(a, b) { DIM } else { HIDE };
+                for r in &sp.marks {
+                    set(r.start + off, r.end + off, m);
+                }
+            }
+        }
+
+        // format
+        let size = self.base_size(i);
+        let mono = l.is_code() || self.opts.source;
+        let color = match (&l.kind, callout) {
+            (_, Some((c, _))) => c,
+            (LineKind::Heading(_), _) => th.strong,
+            _ => th.text,
+        };
+        let task_done = !self.opts.source && l.cls.list.as_ref().and_then(|x| x.task).is_some_and(|t| t.1);
+        let fence = matches!(l.kind, LineKind::Code { fence: true, .. });
+        let fmt = |f: u16| {
+            let (f8, link) = (f as u8, f & (LINK | WIKI) as u16 != 0);
+            let code = mono || f8 & CODE != 0;
+            let font = if code { FontId::monospace(if mono { size } else { size * 0.92 }) } else { FontId::proportional(size) };
+            let c = if f & DIM != 0 || fence || task_done || f & MISSING != 0 {
+                th.weak
+            } else if link {
+                th.link
+            } else if f8 & BOLD != 0 {
+                th.strong
+            } else {
+                color
+            };
+            TextFormat {
+                font_id: font,
+                color: c,
+                italics: f8 & ITAL != 0,
+                background: if f8 & CODE != 0 && !mono {
+                    th.code_bg
+                } else if f8 & MARK != 0 {
+                    Color32::from_rgba_unmultiplied(255, 208, 0, if th.dark { 70 } else { 110 })
+                } else {
+                    Color32::TRANSPARENT
+                },
+                strikethrough: if f8 & STRIKE != 0 || task_done { Stroke::new(1.0, th.weak) } else { Stroke::NONE },
+                underline: if link && f & MISSING == 0 { Stroke::new(1.0, th.link.gamma_multiply(0.5)) } else { Stroke::NONE },
+                ..Default::default()
+            }
+        };
+
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = (self.width - v.x - 4.0).max(40.0);
+        let mut segs = vec![];
+        let mut dc = 0usize;
+        if let (true, false, Some(no)) = (self.opts.heading_numbers, self.opts.margin_numbers, &l.heading_no) {
+            let t = format!("{no}  ");
+            let k = t.chars().count();
+            let mut f = fmt(0);
+            f.color = th.weak;
+            job.append(&t, 0.0, f);
+            segs.push(Seg { src: content..content, disp: 0..k, shown: false });
+            dc = k;
+        }
+        if let Some((_, Some(title))) = callout {
+            let k = title.chars().count();
+            job.append(title, 0.0, fmt(0));
+            segs.push(Seg { src: l.end..l.end, disp: dc..dc + k, shown: false });
+            dc += k;
+        }
+        let mut a = 0;
+        while a < n {
+            let f = st[a];
+            let mut b = a + 1;
+            while b < n && st[b] == f && colors.as_ref().is_none_or(|c| c[b] == c[a]) {
+                b += 1;
+            }
+            let src = content + a..content + b;
+            if f & HIDE != 0 {
+                segs.push(Seg { src, disp: dc..dc, shown: false });
+            } else {
+                let s = &text[src.clone()];
+                let k = s.chars().count();
+                let mut tf = fmt(f);
+                if let Some(c) = &colors {
+                    tf.color = c[a];
+                }
+                job.append(s, 0.0, tf);
+                segs.push(Seg { src, disp: dc..dc + k, shown: true });
+                dc += k;
+            }
+            a = b;
+        }
+        let galley = self.ctx.fonts_mut(|fo| {
+            let row_h = fo.row_height(&fmt(0).font_id);
+            job.first_row_min_height = if fence && !revealed { 6.0 } else { row_h };
+            if job.text.is_empty() {
+                job.append("", 0.0, fmt(0));
+            }
+            fo.layout_job(job)
+        });
+        Built { galley, segs, links }
+    }
+
+    /// Couleur de chaque octet d'une ligne de code (coloration du bloc entier, découpée par ligne).
+    fn code_colors(&self, i: usize) -> Option<Vec<Color32>> {
+        let l = &self.st.lines[i];
+        if !matches!(l.kind, LineKind::Code { fence: false, .. }) {
+            return None;
+        }
+        let hl = self.opts.hl.as_ref()?;
+        let k = l.widget?;
+        let w = &self.st.widgets[k];
+        let WidgetKind::Code { lang } = &w.kind else { return None };
+        let (first, last) = (&self.st.lines[w.lines.start], &self.st.lines[w.lines.end - 1]);
+        let bs = first.end + 1;
+        let closed = w.lines.len() > 1 && matches!(last.kind, LineKind::Code { fence: true, .. });
+        let be = if closed { last.start.saturating_sub(1) } else { last.end }.max(bs);
+        if l.start < bs {
+            return None;
+        }
+        let job = hl.job(&self.text[bs..be], lang, &self.th, f32::INFINITY);
+        let (off, n) = (l.start - bs, l.end - l.start);
+        let mut col = vec![self.th.text; n];
+        for sec in &job.sections {
+            let r = &sec.byte_range;
+            for b in r.start.0.max(off)..r.end.0.min(off + n) {
+                col[b - off] = sec.format.color;
+            }
+        }
+        Some(col)
+    }
+}
+
+/// Hachage rapide (type FxHash) pour les clés du cache des hauteurs.
+#[derive(Default)]
+struct Fx(u64);
+
+impl Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut it = bytes.chunks_exact(8);
+        for c in &mut it {
+            self.write_u64(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        let mut last = [0u8; 8];
+        let r = it.remainder();
+        last[..r.len()].copy_from_slice(r);
+        self.write_u64(u64::from_le_bytes(last) ^ (r.len() as u64) << 56);
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}

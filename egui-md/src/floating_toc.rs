@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use egui::{Align2, Area, Frame, Id, Order, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Area, Frame, Order, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 use crate::theme::Theme;
 
