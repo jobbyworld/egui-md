@@ -598,3 +598,12 @@ fn search_and_replace_all_is_one_undo_step() {
     key(&mut h, Key::Z, Modifiers::COMMAND);
     assert_eq!(h.state().text(), "chat noir, Chat blanc, chien\n");
 }
+
+/// L'éditeur focalisé est un champ de saisie pour egui (l'hôte ne traite pas Échap / les raccourcis à une lettre).
+#[test]
+fn the_focused_editor_counts_as_a_text_field() {
+    let mut h = harness("texte\n");
+    assert!(!h.ctx.text_edit_focused());
+    focus_start(&mut h);
+    assert!(h.ctx.text_edit_focused());
+}

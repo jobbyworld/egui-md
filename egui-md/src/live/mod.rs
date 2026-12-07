@@ -661,6 +661,11 @@ impl MarkdownEditor {
 
         // ---------------- clavier / IME / presse-papiers
         let focused = ui.memory(|m| m.has_focus(id));
+        if focused {
+            // l'éditeur se déclare comme champ de saisie : `ctx.text_edit_focused()` est vrai pour l'hôte
+            // (raccourcis globaux comme Échap = fermer, qui ne doivent pas agir pendant la frappe)
+            egui::text_edit::TextEditState::default().store(ui.ctx(), id);
+        }
         let f = Frame { ui, th: &th, width, focused };
         let mut kl = (key, lay);
         if focused {
