@@ -6,6 +6,7 @@
 //! transactions, annulation, structure, commandes) est dans `md_core::live` ; ce module fait la
 //! mise en page (virtualisée), l'entrée (souris, clavier, IME, presse-papiers) et le rendu.
 
+mod complete;
 mod layout;
 mod table_edit;
 mod widgets;
@@ -28,7 +29,8 @@ use table_edit::{Outcome, TableEdit};
 use widgets::{Env, WidgetState};
 
 use crate::theme::Theme;
-use crate::{EmbedHost, IncludeResolver, PropType, PropertyHost, StaticHeading, StaticLayout, StaticLink, TypeMap};
+use crate::floating_toc::{FloatingToc, TocItem};
+use crate::{EmbedHost, IncludeResolver, Overflow, PropType, PropertyHost, StaticHeading, StaticLayout, StaticLink, TypeMap, WideBlocks, WikiHost};
 use md_core::live::Change;
 
 pub use md_core::live as model;
@@ -43,7 +45,7 @@ pub struct LiveOutput {
 }
 
 /// Clé de validité d'une mise en page : texte, sélection, révélation, largeur, thème, numéros de titres.
-type LayKey = (u64, Sel, bool, u32, u32, bool, bool);
+type LayKey = (u64, Sel, bool, u32, u32, bool, bool, u64);
 
 pub struct LiveEditor {
     pub doc: Doc,
@@ -58,7 +60,8 @@ pub struct LiveEditor {
     /// (version du texte, structure, copie du texte)
     st: Option<(u64, Rc<Structure>, Rc<str>)>,
     lay: Option<(LayKey, Layout)>,
-    read_only: bool,
+    /// un clic simple suit les liens (sinon Cmd/Ctrl+clic)
+    plain_link_click: bool,
     opts: Opts,
     ws: WidgetState,
     pub(crate) base_dir: Option<std::path::PathBuf>,
@@ -80,7 +83,31 @@ pub struct LiveEditor {
     fm_open: bool,
     fm_error: Option<String>,
     fm_rect: Option<Rect>,
+    /// colonne de contenu : largeur maximale, largeur par défaut, place (0 gauche … 1 droite)
+    max_width: Option<f32>,
+    default_width: Option<f32>,
+    align: f32,
+    wide: WideBlocks,
+    overflow: Overflow,
+    table_overflow: Option<Overflow>,
+    max_image_width: Option<f32>,
+    mermaid_theme: Option<String>,
+    /// sections repliées (rang global des titres, comme `TocItem::index`)
+    folded: std::collections::BTreeSet<usize>,
+    floating_toc: bool,
+    toc: FloatingToc,
+    toc_items: Vec<TocItem>,
+    /// titre (rang global) vers lequel défiler à la prochaine frame
+    scroll_to: Option<usize>,
+    wiki: Option<Rc<dyn WikiHost>>,
+    /// menu de complétion ouvert ; début de la requête fermée par Échap (ne pas rouvrir)
+    menu: Option<complete::Menu>,
+    menu_closed: Option<usize>,
 }
+
+/// Largeur de la marge des numéros de titres et des chevrons de repli.
+const NUMBERS_W: f32 = 56.0;
+const CHEVRON_W: f32 = 20.0;
 
 /// Contexte de mise en page d'une frame.
 struct Frame<'a> {
@@ -101,7 +128,7 @@ impl LiveEditor {
             caches: Default::default(),
             st: None,
             lay: None,
-            read_only: false,
+            plain_link_click: false,
             opts: Opts { hl: Some(shared_highlighter()), ..Default::default() },
             ws: WidgetState::default(),
             base_dir: None,
@@ -118,7 +145,115 @@ impl LiveEditor {
             fm_open: true,
             fm_error: None,
             fm_rect: None,
+            max_width: None,
+            default_width: None,
+            align: 0.5,
+            wide: WideBlocks::default(),
+            overflow: Overflow::default(),
+            table_overflow: None,
+            max_image_width: None,
+            mermaid_theme: None,
+            folded: Default::default(),
+            floating_toc: false,
+            toc: FloatingToc::default(),
+            toc_items: vec![],
+            scroll_to: None,
+            wiki: None,
+            menu: None,
+            menu_closed: None,
         }
+    }
+
+    /// Largeur maximale de la colonne de contenu (centrée selon `set_align`).
+    pub fn set_max_width(&mut self, width: Option<f32>) {
+        self.max_width = width;
+    }
+
+    /// Largeur de la colonne quand `set_max_width` n'a pas de valeur (`None` : toute la largeur).
+    pub fn set_default_width(&mut self, width: Option<f32>) {
+        self.default_width = width;
+    }
+
+    /// Place de la colonne : 0 à gauche, 0,5 au centre (défaut), 1 à droite.
+    pub fn set_align(&mut self, align: f32) {
+        self.align = align.clamp(0.0, 1.0);
+    }
+
+    /// Widgets dessinés dans toute la largeur disponible, hors de la colonne.
+    pub fn set_wide_blocks(&mut self, wide: WideBlocks) {
+        self.wide = wide;
+    }
+
+    /// Tableaux, images et schémas plus larges que la colonne : réduits (défaut) ou défilement horizontal.
+    pub fn set_overflow(&mut self, mode: Overflow) {
+        self.overflow = mode;
+    }
+
+    /// Débordement propre aux tableaux (`None` : celui de `set_overflow`).
+    pub fn set_table_overflow(&mut self, mode: Option<Overflow>) {
+        self.table_overflow = mode;
+    }
+
+    /// Largeur maximale des images.
+    pub fn set_max_image_width(&mut self, width: Option<f32>) {
+        self.max_image_width = width;
+    }
+
+    /// Thème Mermaid (`None` : selon le thème clair / sombre).
+    pub fn set_mermaid_theme(&mut self, theme: Option<&str>) {
+        self.mermaid_theme = theme.map(str::to_string);
+    }
+
+    /// Sections repliables : un chevron dans la marge de chaque titre.
+    pub fn set_fold_sections(&mut self, on: bool) {
+        self.opts.fold_sections = on;
+    }
+
+    /// Nombre de titres du texte.
+    pub fn heading_count(&mut self) -> usize {
+        self.structure().lines.iter().filter(|l| l.heading_no.is_some()).count()
+    }
+
+    /// Rangs (globaux, comme `TocItem::index`) des titres dont la section est repliée.
+    pub fn folded_headings(&self) -> Vec<usize> {
+        self.folded.iter().copied().collect()
+    }
+
+    pub fn set_folded_headings(&mut self, indices: &[usize]) {
+        self.folded = if self.opts.fold_sections { indices.iter().copied().collect() } else { Default::default() };
+        self.sync_folds();
+    }
+
+    fn sync_folds(&mut self) {
+        let f: std::collections::BTreeSet<usize> = self.folded.clone();
+        if *self.opts.folded != f {
+            self.opts.folded = Rc::new(f);
+        }
+        self.opts.fold_base = self.numbering_start.count;
+    }
+
+    /// Sommaire flottant (pastille en haut à droite de la zone de défilement de `show`).
+    pub fn set_floating_toc(&mut self, on: bool) {
+        self.floating_toc = on;
+    }
+
+    /// Titres du texte et leur position à l'écran à la dernière frame (sommaire de l'hôte).
+    pub fn toc_items(&self) -> Vec<TocItem> {
+        self.toc_items.clone()
+    }
+
+    /// Liens wiki : existence des cibles (lien atténué si absente) et suggestions après `[[`.
+    pub fn set_wikilink_host(&mut self, host: impl WikiHost + 'static) {
+        let host: Rc<dyn WikiHost> = Rc::new(host);
+        let h = host.clone();
+        self.opts.wiki_exists = Some(Rc::new(move |t: &str| h.exists(t) != Some(false)));
+        self.wiki = Some(host);
+        self.lay = None;
+    }
+
+    /// Largeur de la marge (numéros de titres, chevrons).
+    fn gutter(&self) -> f32 {
+        (if self.opts.heading_numbers { NUMBERS_W } else { 0.0 }) + if self.opts.fold_sections { CHEVRON_W } else { 0.0 }
     }
 
     /// Types, éditeurs et format des propriétés du frontmatter (voir [`PropertyHost`]).
@@ -174,21 +309,14 @@ impl LiveEditor {
         self.vars.insert(name.to_string(), value.to_string());
     }
 
-    /// Lecture seule : pas de caret ni de syntaxe révélée ; sélection et copie possibles ;
-    /// un clic simple suit les liens ; les cases ne se cochent pas.
-    pub fn set_read_only(&mut self, on: bool) {
-        self.read_only = on;
+    /// Un clic simple suit les liens (sinon Cmd/Ctrl+clic ; le clic simple place le caret).
+    pub fn set_plain_link_click(&mut self, on: bool) {
+        self.plain_link_click = on;
     }
 
     /// Numéros de section (`1.2.3`) devant les titres (affichés, jamais écrits dans le texte).
     pub fn set_heading_numbers(&mut self, on: bool) {
         self.opts.heading_numbers = on;
-    }
-
-    /// Existence de la cible d'un lien wiki (`note#section`) : une cible absente est atténuée.
-    pub fn set_wiki_exists(&mut self, f: impl Fn(&str) -> bool + 'static) {
-        self.opts.wiki_exists = Some(Rc::new(f));
-        self.lay = None;
     }
 
     pub fn id_salt(mut self, salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
@@ -221,8 +349,11 @@ impl LiveEditor {
     }
 
     fn key(&self, f: &Frame) -> LayKey {
-        let reveal = f.focused && !self.read_only;
-        (self.doc.version, self.doc.sel, reveal, f.width.to_bits(), f.th.base.to_bits(), f.th.dark, self.opts.heading_numbers)
+        let reveal = f.focused;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&(self.opts.folded.as_ref(), self.opts.fold_base, self.opts.margin_numbers, self.opts.fold_sections), &mut h);
+        let opts = std::hash::Hasher::finish(&h);
+        (self.doc.version, self.doc.sel, reveal, f.width.to_bits(), f.th.base.to_bits(), f.th.dark, self.opts.heading_numbers, opts)
     }
 
     /// Mise en page valide pour l'état actuel : celle passée en argument si elle l'est encore, sinon une nouvelle.
@@ -234,7 +365,7 @@ impl LiveEditor {
             }
             // seule la sélection (ou le focus) a changé : mise à jour partielle
             let (k, lay) = p;
-            if (k.0, k.3, k.4, k.5, k.6) == (key.0, key.3, key.4, key.5, key.6) {
+            if (k.0, k.3, k.4, k.5, k.6, k.7) == (key.0, key.3, key.4, key.5, key.6, key.7) {
                 return (key, lay.reselect(self.doc.sel, key.2));
             }
         }
@@ -253,13 +384,38 @@ impl LiveEditor {
         (key, lay)
     }
 
+    /// L'éditeur dans sa propre zone de défilement (avec le sommaire flottant).
     pub fn show(&mut self, ui: &mut Ui) -> LiveOutput {
+        let mut out = None;
+        let scrolled = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(self.id_salt.with("scroll")).show(ui, |ui| {
+            out = Some(self.show_flow(ui));
+        });
+        if self.floating_toc {
+            let items = self.toc_items.clone();
+            if let Some(k) = self.toc.show(ui, scrolled.inner_rect, scrolled.state.offset().y, &items) {
+                self.scroll_to = items.get(k).map(|t| t.index);
+                ui.ctx().request_repaint();
+            }
+        }
+        out.unwrap()
+    }
+
+    /// L'éditeur dans le flux de l'`ui` (la zone de défilement est celle de l'hôte).
+    pub fn show_flow(&mut self, ui: &mut Ui) -> LiveOutput {
         #[cfg(feature = "svg-text")]
         crate::svgtext::install(ui.ctx());
+        self.sync_folds();
+        self.opts.margin_numbers = self.opts.heading_numbers;
         let th = Theme::from_ui(ui);
         let id = ui.make_persistent_id(self.id_salt);
-        let width = ui.available_width();
-        let origin = ui.cursor().min.to_vec2();
+        // colonne de contenu et marge
+        let avail = ui.available_width();
+        let col_w = self.max_width.or(self.default_width).map_or(avail, |w| w.min(avail));
+        let gutter = self.gutter();
+        let col_x = (avail - col_w) * self.align;
+        let width = (col_w - gutter).max(80.0);
+        let full_min = ui.cursor().min;
+        let origin = full_min.to_vec2() + vec2(col_x + gutter, 0.0);
         let clip = ui.clip_rect();
         let visible = (clip.min.y - origin.y - 50.0)..(clip.max.y - origin.y + 50.0);
         let focused = ui.memory(|m| m.has_focus(id));
@@ -267,20 +423,21 @@ impl LiveEditor {
         let (key, mut lay) = self.layout(&Frame { ui, th: &th, width, focused }, prev);
         lay.prepare(visible.clone());
 
-        let (rect, _) = ui.allocate_exact_size(vec2(width, lay.height.max(th.base * 2.0)), Sense::hover());
-        let resp = ui.interact(rect, id, Sense::click_and_drag());
+        let (full, _) = ui.allocate_exact_size(vec2(avail, lay.height.max(th.base * 2.0)), Sense::hover());
+        let rect = Rect::from_min_size(origin.to_pos2(), vec2(width, full.height()));
+        let resp = ui.interact(full, id, Sense::click_and_drag());
         // Cmd/Ctrl tenu (état courant ou modificateurs de l'appui) : suivre le lien
         let cmd = ui.input(|i| {
             i.modifiers.command
                 || i.events.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, modifiers, .. } if modifiers.command))
         });
-        let follow = cmd || self.read_only;
+        let follow = cmd || self.plain_link_click;
         let mut link_clicked = None;
         let mut wikilink_clicked = None;
         let hover_link = resp.hover_pos().and_then(|p| lay.link_at(lay.src_at((p - origin).to_vec2())));
         if resp.hovered() {
             // main : lien suivable, ou case à cocher cliquable
-            let over_task = !self.read_only && resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
+            let over_task = resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
             let icon = if (follow && hover_link.is_some()) || over_task { CursorIcon::PointingHand } else { CursorIcon::Text };
             ui.ctx().set_cursor_icon(icon);
         }
@@ -299,7 +456,7 @@ impl LiveEditor {
         // la cellule visée : à l'appui on ne fait rien (le caret n'entre pas dans la table), l'édition
         // commence au relâchement (un clic terminé hors du champ lui retirerait le focus)
         let over_table = match pointer {
-            Some(p) if resp.hovered() && !in_table && !self.read_only && !shift && !follow => table_hit(&lay, p - origin, &th, ui),
+            Some(p) if resp.hovered() && !in_table && !shift && !follow => table_hit(&lay, p - origin, &th, ui),
             _ => None,
         };
         let table_target = if resp.clicked() { over_table.clone() } else { None };
@@ -324,7 +481,7 @@ impl LiveEditor {
                     }
                 }
             } else if pressed && resp.hovered() && !in_table && over_table.is_none() {
-                let task = if self.read_only { None } else { task_hit(&lay, local, &th) };
+                let task = task_hit(&lay, local, &th);
                 if let Some(at) = task {
                     commands::toggle_task(&mut self.doc, at, now);
                 } else if let (true, Some((url, wiki))) = (follow, hover_link.clone()) {
@@ -366,25 +523,23 @@ impl LiveEditor {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     id,
-                    EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false },
+                    EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true },
                 )
             });
+            // menu de complétion : ses touches passent avant celles de l'éditeur
+            if let Some(mut m) = self.menu.take() {
+                match complete::keys(ui, &mut m) {
+                    complete::Action::Accept(k) => self.accept_menu(&m, k, now),
+                    complete::Action::Close => self.menu_closed = Some(m.start),
+                    complete::Action::None => self.menu = Some(m),
+                }
+            }
             let events = ui.input(|i| i.events.clone());
             let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
             for ev in events {
                 // un événement précédent a pu changer le texte : la structure doit suivre
                 kl = self.layout(&f, Some(kl));
                 let lay = &kl.1;
-                if self.read_only {
-                    match ev {
-                        Event::Copy if !self.doc.sel.is_empty() => ui.ctx().copy_text(self.doc.selected().to_string()),
-                        Event::Key { key: Key::A, pressed: true, modifiers, .. } if modifiers.command => {
-                            self.doc.set_sel(Sel::new(0, self.doc.text.len()))
-                        }
-                        _ => {}
-                    }
-                    continue;
-                }
                 match ev {
                     Event::Text(t) if self.preedit.is_none() => self.doc.insert(&t, EditKind::Typing, now),
                     Event::Copy => {
@@ -419,6 +574,12 @@ impl LiveEditor {
             let head = st.clamp_gutter(s.head);
             self.doc.sel = Sel::new(if s.is_empty() { head } else { s.anchor }, head);
             kl = self.layout(&f, Some(kl));
+            // caret dans une section repliée : elle se déplie (on ne tape pas dans du texte invisible)
+            if let Some(o) = kl.1.fold_owner(kl.1.line_of(self.doc.sel.head)) {
+                self.folded.remove(&o);
+                self.sync_folds();
+                kl = self.layout(&f, Some(kl));
+            }
             kl.1.prepare(visible);
             ui.ctx().request_repaint();
         }
@@ -427,7 +588,18 @@ impl LiveEditor {
         self.fm_rect = None;
         let first = kl.1.line_at_y(clip.min.y - origin.y);
         let last = kl.1.line_at_y(clip.max.y - origin.y);
-        let dirty = self.paint(ui, &kl.1, rect, &th, first..=last, focused, moved);
+        let dirty = self.paint(ui, &kl.1, rect, full, &th, first..=last, focused, moved);
+        self.after_paint(ui, &kl.1, rect, full);
+        // menu de complétion sous le caret
+        self.update_menu(focused);
+        if let (true, Some(m)) = (focused, self.menu.clone()) {
+            let cr = kl.1.caret_rect(self.doc.sel.head).translate(origin);
+            if let Some(k) = complete::show(ui, id.with("menu"), cr.left_bottom() + vec2(0.0, 4.0), &m) {
+                self.accept_menu(&m, k, ui.input(|i| i.time));
+                self.lay = None;
+                ui.ctx().request_repaint();
+            }
+        }
         // un widget a pris une autre hauteur que prévu : nouvelle mise en page à la prochaine frame
         self.lay = if dirty { None } else { Some(kl) };
         if dirty {
@@ -453,14 +625,14 @@ impl LiveEditor {
             width,
             th: &th,
             caches: self.caches.clone(),
-            opts: layout::Opts { hide_frontmatter: true, ..self.opts.clone() },
+            opts: layout::Opts { hide_frontmatter: true, margin_numbers: false, folded: Default::default(), ..self.opts.clone() },
         });
         lay.prepare(0.0..f32::INFINITY);
         let (rect, _) = ui.allocate_exact_size(vec2(width, lay.height), Sense::hover());
         let n = lay.views.len();
         self.exporting = true;
         self.ws.collected.clear();
-        let dirty = self.paint(ui, &lay, rect, &th, 0..=n - 1, false, false);
+        let dirty = self.paint(ui, &lay, rect, rect, &th, 0..=n - 1, false, false);
         self.exporting = false;
         if dirty {
             // hauteurs des widgets apprises : l'appel suivant sera exact
@@ -498,10 +670,71 @@ impl LiveEditor {
         out
     }
 
+    /// Ouvre / met à jour / ferme le menu de complétion selon le texte avant le caret.
+    fn update_menu(&mut self, focused: bool) {
+        let s = self.doc.sel;
+        let q = if focused && s.is_empty() { complete::wiki_query(&self.doc.text, s.head) } else { None };
+        let Some((start, query)) = q else {
+            self.menu = None;
+            self.menu_closed = None;
+            return;
+        };
+        if self.menu_closed == Some(start) {
+            self.menu = None;
+            return;
+        }
+        let items: Vec<complete::Item> = self
+            .wiki
+            .as_ref()
+            .map(|w| w.suggest(&query))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| complete::Item { label: t.clone(), insert: format!("{t}]]"), detail: String::new() })
+            .collect();
+        if items.is_empty() {
+            self.menu = None;
+            return;
+        }
+        let sel = self.menu.as_ref().filter(|m| m.start == start).map_or(0, |m| m.sel.min(items.len() - 1));
+        self.menu = Some(complete::Menu { start, items, sel });
+    }
+
+    /// Insère le choix `k` à la place de la requête (et d'un `]]` déjà présent après le caret).
+    fn accept_menu(&mut self, m: &complete::Menu, k: usize, now: f64) {
+        let Some(it) = m.items.get(k) else { return };
+        let head = self.doc.sel.head;
+        let mut end = head;
+        if it.insert.ends_with("]]") && self.doc.text[head..].starts_with("]]") {
+            end += 2;
+        }
+        self.doc.edit(m.start..end, &it.insert, EditKind::Other, now);
+        self.menu = None;
+    }
+
+    /// Après le rendu : titres et leur position (sommaire), défilement demandé vers un titre.
+    fn after_paint(&mut self, ui: &mut Ui, lay: &Layout, rect: Rect, _full: Rect) {
+        let origin = rect.min.to_vec2();
+        self.toc_items.clear();
+        let mut target = None;
+        for (i, l) in lay.st.lines.iter().enumerate() {
+            let (Some(no), Some(gi)) = (&l.heading_no, lay.heading_index(i)) else { continue };
+            let y = origin.y + lay.views[i].y;
+            let text = heading_text(&lay.text[l.start..l.end]);
+            self.toc_items.push(TocItem { index: gi, depth: no.matches('.').count(), number: no.clone(), text, y });
+            if self.scroll_to == Some(gi) {
+                target = Some(Rect::from_min_size(pos2(rect.min.x, y), vec2(rect.width(), lay.views[i].h.max(1.0))));
+            }
+        }
+        if let Some(r) = target {
+            ui.scroll_to_rect(r, Some(egui::Align::TOP));
+            self.scroll_to = None;
+        }
+    }
+
     /// Dessine les lignes ; renvoie vrai si un widget a pris une autre hauteur que celle prévue.
     #[allow(clippy::too_many_arguments)]
-    fn paint(&mut self, ui: &mut Ui, lay: &Layout, rect: Rect, th: &Theme, lines: std::ops::RangeInclusive<usize>, focused: bool, moved: bool) -> bool {
-        let painter = ui.painter_at(rect.expand(2.0));
+    fn paint(&mut self, ui: &mut Ui, lay: &Layout, rect: Rect, full: Rect, th: &Theme, lines: std::ops::RangeInclusive<usize>, focused: bool, moved: bool) -> bool {
+        let painter = ui.painter_at(full.expand(2.0));
         let origin = rect.min.to_vec2();
         let sel = self.doc.sel;
         let width = rect.width();
@@ -523,12 +756,26 @@ impl LiveEditor {
                     embed: self.embed.as_ref(),
                     resolver: self.resolver.as_ref(),
                     vars: &self.vars,
-                    read_only: self.read_only,
+                    read_only: false,
                     sync: self.exporting,
                     heading_numbers: self.opts.heading_numbers,
                     numbering: matches!(w.kind, WidgetKind::Embed { .. }).then(|| lay.st.numbering_before(w.lines.start)),
+                    table_scroll: self.table_overflow.unwrap_or(self.overflow) == Overflow::Scroll,
+                    image_scroll: self.overflow == Overflow::Scroll,
+                    max_image_width: self.max_image_width,
+                    mermaid_theme: self.mermaid_theme.as_deref(),
                 };
-                let wr = wr.translate(origin);
+                let mut wr = wr.translate(origin);
+                // widget « large » : toute la largeur disponible, hors de la colonne
+                let wide = match w.kind {
+                    WidgetKind::Table => self.wide.table,
+                    WidgetKind::Image { .. } => self.wide.image,
+                    WidgetKind::Mermaid => self.wide.mermaid,
+                    _ => false,
+                };
+                if wide {
+                    wr = Rect::from_min_max(pos2(full.min.x, wr.min.y), pos2(full.max.x, wr.max.y));
+                }
                 let id = egui::Id::new(("live_widget", self.id_salt, k));
                 let editing = self.table_edit.as_ref().is_some_and(|t| t.start == w.range.start) && v.role == Role::WidgetTop(k);
                 let h = if w.kind == WidgetKind::Frontmatter && v.role == Role::WidgetTop(k) {
@@ -536,7 +783,7 @@ impl LiveEditor {
                     let end = (w.range.end + 1).min(lay.text.len());
                     let src = lay.text[w.range.start..end].to_string();
                     let host: Rc<dyn PropertyHost> = self.props.clone().unwrap_or_else(|| Rc::new(TypeMap::default()));
-                    let (ro, mut open, mut err) = (self.read_only, self.fm_open, self.fm_error.take());
+                    let (ro, mut open, mut err) = (false, self.fm_open, self.fm_error.take());
                     let r = ui.scope_builder(egui::UiBuilder::new().max_rect(wr).id_salt(id), |ui| {
                         crate::props::panel(
                             ui,
@@ -618,6 +865,32 @@ impl LiveEditor {
                     _ => {}
                 }
             }
+            // marge : numéro de section et chevron de repli des titres
+            if let (LineKind::Heading(level), Some(no)) = (&l.kind, &l.heading_no) {
+                let cy = o.y + row0;
+                if self.opts.margin_numbers && !self.exporting {
+                    let font = FontId::proportional((th.heading_size(*level as usize) * 0.62).max(th.base * 0.8));
+                    painter.text(pos2(rect.min.x - 8.0, cy), Align2::RIGHT_CENTER, no, font, Color32::from_gray(140));
+                }
+                if self.opts.fold_sections && !self.exporting
+                    && let Some(gi) = lay.heading_index(i)
+                {
+                    let numbers = if self.opts.heading_numbers { NUMBERS_W } else { 0.0 };
+                    let hit = Rect::from_center_size(pos2(rect.min.x - numbers - CHEVRON_W / 2.0, cy), vec2(18.0, 18.0));
+                    let r = ui.interact(hit, egui::Id::new(("live_fold", self.id_salt, gi)), Sense::click());
+                    let folded = self.folded.contains(&gi);
+                    crate::blocks::triangle(ui, hit.shrink(5.0), !folded, if r.hovered() { th.strong } else { th.weak });
+                    if r.clicked() {
+                        if folded {
+                            self.folded.remove(&gi);
+                        } else {
+                            self.folded.insert(gi);
+                        }
+                        dirty = true;
+                    }
+                    r.on_hover_cursor(CursorIcon::PointingHand);
+                }
+            }
             for q in (callout.is_some() as usize)..l.cls.quote {
                 let x = rect.min.x + q as f32 * QUOTE_W + 4.0;
                 painter.line_segment([pos2(x, top), pos2(x, top + v.h)], Stroke::new(3.0, th.weak.gamma_multiply(0.6)));
@@ -662,7 +935,7 @@ impl LiveEditor {
         }
         let _ = &mut dirty;
 
-        if focused && !self.read_only {
+        if focused {
             let cr = lay.caret_rect(sel.head).translate(origin);
             let cr = Rect::from_min_max(cr.min, pos2(cr.min.x + 1.5, cr.max.y));
             painter.rect_filled(cr, 0.0, th.text);
@@ -821,6 +1094,22 @@ thread_local! {
 /// Coloration syntaxique partagée (le chargement des définitions syntect est coûteux).
 fn shared_highlighter() -> Rc<crate::code::Highlighter> {
     HIGHLIGHTER.with(Rc::clone)
+}
+
+/// Texte d'un titre sans `#` ni syntaxe inline.
+fn heading_text(line: &str) -> String {
+    let t = line.trim_start().trim_start_matches('#').trim();
+    let job_text: String = {
+        let spans = md_core::live::syntax::inline_spans(t);
+        let mut hide = vec![false; t.len()];
+        for sp in &spans {
+            for m in &sp.marks {
+                hide[m.clone()].iter_mut().for_each(|h| *h = true);
+            }
+        }
+        t.char_indices().filter(|(i, _)| !hide[*i]).map(|(_, c)| c).collect()
+    };
+    job_text.trim().to_string()
 }
 
 fn row_edge(lay: &Layout, b: usize, start: bool) -> usize {

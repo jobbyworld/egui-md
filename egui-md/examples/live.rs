@@ -60,12 +60,25 @@ graph LR
 Accents : été, cœur, ça, naïve — essayez ^ puis e (touche morte), ou un IME.
 ";
 
+/// Les notes de la démo : « Autre note » existe, le reste non.
+struct Wiki;
+
+impl egui_md::WikiHost for Wiki {
+    fn exists(&self, target: &str) -> Option<bool> {
+        Some(target.is_empty() || target.starts_with("Autre note"))
+    }
+    fn suggest(&self, query: &str) -> Vec<String> {
+        ["Autre note", "Autre note#Section", "Journal", "Projets"].iter().filter(|n| n.to_lowercase().contains(&query.to_lowercase())).map(|n| n.to_string()).collect()
+    }
+}
+
 struct App {
     ed: LiveEditor,
     path: Option<std::path::PathBuf>,
     show_source: bool,
-    read_only: bool,
     numbers: bool,
+    folds: bool,
+    toc: bool,
     last_link: String,
 }
 
@@ -90,20 +103,21 @@ impl eframe::App for App {
         }
         egui::Panel::top("bar").show_inside(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.checkbox(&mut self.read_only, "Lecture seule").changed() {
-                    self.ed.set_read_only(self.read_only);
-                }
                 if ui.checkbox(&mut self.numbers, "Numéros de titres").changed() {
                     self.ed.set_heading_numbers(self.numbers);
+                }
+                if ui.checkbox(&mut self.folds, "Sections repliables").changed() {
+                    self.ed.set_fold_sections(self.folds);
+                }
+                if ui.checkbox(&mut self.toc, "Sommaire flottant").changed() {
+                    self.ed.set_floating_toc(self.toc);
                 }
                 ui.checkbox(&mut self.show_source, "Source (Cmd+U)");
                 ui.label(egui::RichText::new(&self.last_link).weak());
             });
         });
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.set_max_width(760.0);
-                ui.add_space(12.0);
+            {
                 let o = self.ed.show(ui);
                 if let Some(url) = o.link_clicked {
                     self.last_link = format!("lien : {url}");
@@ -112,8 +126,7 @@ impl eframe::App for App {
                 if let Some(w) = o.wikilink_clicked {
                     self.last_link = format!("lien wiki : {w}");
                 }
-                ui.add_space(200.0);
-            });
+            }
         });
     }
 }
@@ -130,14 +143,15 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut ed = LiveEditor::new(&text);
+            ed.set_max_width(Some(760.0));
             if let Some(p) = &path {
                 ed.set_document_path(p);
             }
             ed.set_include_resolver(|name| {
                 (name == "Autre note").then(|| "# Autre note\n\n## Section\n\nContenu **inclus** depuis une autre note.\n".to_string())
             });
-            ed.set_wiki_exists(|t| t.starts_with("Autre note"));
-            Ok(Box::new(App { ed, path, show_source: true, read_only: false, numbers: false, last_link: String::new() }))
+            ed.set_wikilink_host(Wiki);
+            Ok(Box::new(App { ed, path, show_source: true, numbers: false, folds: false, toc: false, last_link: String::new() }))
         }),
     )
 }

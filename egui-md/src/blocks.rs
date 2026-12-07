@@ -182,7 +182,7 @@ pub fn compose_header(raw: &str, fold: char, title: &str, newline: bool) -> Stri
     format!("> [!{raw}]{f}{t}{}", if newline { "\n" } else { "" })
 }
 
-fn triangle(ui: &Ui, rect: egui::Rect, open: bool, color: Color32) {
+pub(crate) fn triangle(ui: &Ui, rect: egui::Rect, open: bool, color: Color32) {
     let c = rect.center();
     let r = rect.width() * 0.32;
     let pts = if open {

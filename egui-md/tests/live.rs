@@ -232,6 +232,14 @@ fn perf_large_document() {
 
 // ------------------------------------------------------------------ phase 2
 
+struct Exists(&'static str);
+
+impl egui_md::WikiHost for Exists {
+    fn exists(&self, t: &str) -> Option<bool> {
+        Some(t == self.0)
+    }
+}
+
 struct S {
     ed: LiveEditor,
     link: Option<String>,
@@ -264,23 +272,18 @@ fn click2(h: &mut Harness<'_, S>, pos: Pos2, m: Modifiers) {
 }
 
 #[test]
-fn read_only_ignores_typing_and_follows_links_on_click() {
-    let mut ed = LiveEditor::new("[lien](https://x.y) et - [ ] rien\n");
-    ed.set_read_only(true);
+fn plain_link_click_follows_links() {
+    let mut ed = LiveEditor::new("[lien](https://x.y) et du texte\n");
+    ed.set_plain_link_click(true);
     let mut h = harness2(ed);
     click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
     assert_eq!(h.state().link.as_deref(), Some("https://x.y"));
-    h.event(Event::Text("zzz".into()));
-    h.run();
-    h.key_press_modifiers(Modifiers::NONE, Key::Backspace);
-    h.run();
-    assert_eq!(h.state().ed.text(), "[lien](https://x.y) et - [ ] rien\n");
 }
 
 #[test]
 fn cmd_click_follows_a_wikilink_plain_click_edits() {
     let mut ed = LiveEditor::new("[[note#sec|alias]] suite\n");
-    ed.set_wiki_exists(|t| t == "note#sec");
+    ed.set_wikilink_host(Exists("note#sec"));
     let mut h = harness2(ed);
     click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
     assert!(h.state().wiki.is_none());
@@ -478,4 +481,75 @@ fn frontmatter_hidden_in_static_render_and_revealed_by_the_caret() {
     // Cmd+↑ : début du document = dans le frontmatter, sa source réapparaît
     type_text(&mut h, "#");
     assert!(h.state().text().starts_with("#---\n"), "{:?}", &h.state().text()[..40]);
+}
+
+// ------------------------------------------------------------------ API de finder-rs
+
+struct Notes;
+
+impl egui_md::WikiHost for Notes {
+    fn exists(&self, t: &str) -> Option<bool> {
+        Some(t == "Autre note")
+    }
+    fn suggest(&self, q: &str) -> Vec<String> {
+        ["Autre note", "Journal"].iter().filter(|n| n.to_lowercase().starts_with(&q.to_lowercase())).map(|s| s.to_string()).collect()
+    }
+}
+
+#[test]
+fn wiki_completion_inserts_the_target() {
+    let mut ed = LiveEditor::new("voir \n");
+    ed.set_wikilink_host(Notes);
+    let mut h = harness(ed.text());
+    h.state_mut().set_wikilink_host(Notes);
+    focus_start(&mut h);
+    key(&mut h, Key::End, Modifiers::NONE);
+    type_text(&mut h, "[[au");
+    h.run();
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "voir [[Autre note]]\n");
+    // Échap ferme le menu : Entrée fait alors un saut de ligne
+    type_text(&mut h, " [[jo");
+    h.run();
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "voir [[Autre note]] [[jo\n\n");
+}
+
+#[test]
+fn sections_fold_and_unfold() {
+    let md = "# Un\n\ntexte un\n\n## Sous\n\ntexte sous\n\n# Deux\n\ntexte deux\n";
+    let mut h = harness(md);
+    h.state_mut().set_fold_sections(true);
+    h.run();
+    assert_eq!(h.state_mut().heading_count(), 3);
+    let full = h.state().toc_items();
+    assert_eq!(full.iter().map(|t| t.number.as_str()).collect::<Vec<_>>(), ["1", "1.1", "2"]);
+    assert_eq!(full.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Un", "Sous", "Deux"]);
+    // replier « Un » : « Deux » remonte
+    h.state_mut().set_folded_headings(&[0]);
+    h.run();
+    h.run();
+    let folded = h.state().toc_items();
+    assert_eq!(h.state().folded_headings(), vec![0]);
+    assert!(folded[2].y < full[2].y - 20.0, "{} vs {}", folded[2].y, full[2].y);
+    // le caret qui entre dans la section repliée la déplie
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    h.run();
+    assert!(h.state().folded_headings().is_empty());
+}
+
+#[test]
+fn content_column_is_limited_and_centered() {
+    let mut h = harness("Un texte.\n");
+    h.state_mut().set_max_width(Some(200.0));
+    h.run();
+    h.run();
+    // un clic à gauche de la colonne centrée (600 px de large) n'est pas dans le texte : le caret va en début de ligne
+    click(&mut h, Pos2::new(250.0, 14.0));
+    type_text(&mut h, "X");
+    let t = h.state().text().to_string();
+    assert!(t.starts_with("UnX") || t.starts_with("Un X") || t.starts_with("U"), "{t:?}");
+    assert_ne!(t, "Un texte.X\n", "le clic doit tomber dans le texte, pas après lui");
 }

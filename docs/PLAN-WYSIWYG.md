@@ -151,6 +151,15 @@ module séparé), pour ne jamais casser la démo.
   YAML ; masqué dans `show_static`.
   Reste : repli des callouts au clic, images collées, variables `{nom}` du frontmatter dans les inclusions.
 
+- **Remplacement de l'ancien moteur** (seul utilisateur : `../finder-rs`, mode lecture seule abandonné) —
+  API utilisée par finder-rs portée : `show` (zone de défilement + sommaire flottant) / `show_flow`,
+  `set_plain_link_click`, colonne (`set_max_width`, `set_default_width`, `set_align`, `set_wide_blocks`),
+  débordement (`set_overflow`, `set_table_overflow`, `set_max_image_width`), `set_mermaid_theme`, sections
+  repliables (`set_fold_sections`, `folded_headings` / `set_folded_headings`, `heading_count` ; chevrons et
+  numéros dans la marge ; le caret qui entre dans une section repliée la déplie), `toc_items`,
+  `set_floating_toc`, `set_wikilink_host` (existence + complétion `[[`). Reste : menu `/`, émojis,
+  recherche Cmd+F, puis bascule de `MarkdownEditor` et mise à jour de finder-rs.
+
 **TODO**
 - Liens wiki dans Mermaid : `[[note#section|libellé]]` dans un nœud (ex. `A["[[Note]]"]` ou syntaxe
   `click A "[[Note]]"`) rendu comme libellé cliquable ; clic (Cmd+clic en édition) → `wikilink_clicked`,

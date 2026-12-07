@@ -47,6 +47,12 @@ pub struct Opts {
     pub hl: Option<Rc<Highlighter>>,
     /// frontmatter masqué (rendu statique / export)
     pub hide_frontmatter: bool,
+    /// numéros de titres dans la marge (sinon devant le titre, dans le texte)
+    pub margin_numbers: bool,
+    pub fold_sections: bool,
+    /// sections repliées (rang global des titres) ; rang global du 1er titre du texte
+    pub folded: Rc<std::collections::BTreeSet<usize>>,
+    pub fold_base: usize,
 }
 
 /// Rôle d'une ligne vis-à-vis des blocs widgets.
@@ -108,6 +114,9 @@ pub struct Layout {
     opts: Opts,
     /// widgets en cours d'édition (la sélection les touche)
     wrev: Vec<bool>,
+    /// rang global du titre de chaque ligne ; titre replié qui cache la ligne
+    head_idx: Vec<Option<usize>>,
+    fold_by: Vec<Option<usize>>,
 }
 
 pub struct LayoutParams<'a> {
@@ -138,7 +147,27 @@ impl Layout {
             caches: p.caches,
             opts: p.opts,
             wrev: vec![],
+            head_idx: vec![None; n],
+            fold_by: vec![None; n],
         };
+        // rangs des titres et sections repliées
+        let mut ord = lay.opts.fold_base;
+        let mut fold: Option<(u8, usize)> = None;
+        for i in 0..n {
+            if let LineKind::Heading(h) = lay.st.lines[i].kind {
+                if fold.is_some_and(|(l, _)| h <= l) {
+                    fold = None;
+                }
+                lay.head_idx[i] = Some(ord);
+                lay.fold_by[i] = fold.map(|f| f.1);
+                if fold.is_none() && lay.opts.fold_sections && lay.opts.folded.contains(&ord) {
+                    fold = Some((h, ord));
+                }
+                ord += 1;
+            } else {
+                lay.fold_by[i] = fold.map(|f| f.1);
+            }
+        }
         lay.wrev = (0..lay.st.widgets.len()).map(|k| lay.widget_revealed(k)).collect();
         let caches = lay.caches.clone();
         let c = caches.borrow();
@@ -170,7 +199,20 @@ impl Layout {
         c.widget_h.get(&self.widget_key(k)).copied().unwrap_or_else(|| widgets::estimate(&w.kind, &self.text[w.range.clone()], &self.th))
     }
 
+    /// Rang global du titre de la ligne `i`.
+    pub fn heading_index(&self, i: usize) -> Option<usize> {
+        self.head_idx[i]
+    }
+
+    /// Titre replié qui cache la ligne `i`.
+    pub fn fold_owner(&self, i: usize) -> Option<usize> {
+        self.fold_by[i]
+    }
+
     fn role(&self, i: usize) -> Role {
+        if self.fold_by[i].is_some() {
+            return Role::Hidden;
+        }
         let Some(k) = self.st.lines[i].widget else { return Role::Normal };
         let w = &self.st.widgets[k];
         if self.opts.hide_frontmatter && w.kind == WidgetKind::Frontmatter {
@@ -563,7 +605,7 @@ impl Layout {
         job.wrap.max_width = (self.width - v.x - 4.0).max(40.0);
         let mut segs = vec![];
         let mut dc = 0usize;
-        if let (true, Some(no)) = (self.opts.heading_numbers, &l.heading_no) {
+        if let (true, false, Some(no)) = (self.opts.heading_numbers, self.opts.margin_numbers, &l.heading_no) {
             let t = format!("{no}  ");
             let k = t.chars().count();
             let mut f = fmt(0);

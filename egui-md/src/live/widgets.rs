@@ -42,6 +42,11 @@ pub struct Env<'a> {
     pub heading_numbers: bool,
     /// numérotation juste avant une inclusion : la note incluse se range sous le dernier titre ouvert
     pub numbering: Option<md_core::NumberingState>,
+    /// tableaux / images plus larges que la place : défilement horizontal (sinon réduits)
+    pub table_scroll: bool,
+    pub image_scroll: bool,
+    pub max_image_width: Option<f32>,
+    pub mermaid_theme: Option<&'a str>,
 }
 
 thread_local! {
@@ -91,8 +96,11 @@ pub fn show(ui: &mut Ui, ws: &mut WidgetState, env: &Env, kind: &WidgetKind, src
 
 fn image(ui: &mut Ui, env: &Env, src: &str, width: Option<f32>) {
     let uri = image_uri(src, env.base_dir);
-    let w = width.unwrap_or(ui.available_width()).min(ui.available_width());
-    add_image(ui, egui::Image::new(uri), w, Color32::WHITE, false);
+    let mut w = width.unwrap_or(ui.available_width()).min(ui.available_width());
+    if let Some(m) = env.max_image_width {
+        w = w.min(m);
+    }
+    add_image(ui, egui::Image::new(uri), w, Color32::WHITE, env.image_scroll && width.is_none());
 }
 
 /// Corps d'un bloc ```` ```mermaid ```` (sans les fences).
@@ -111,7 +119,7 @@ fn mermaid(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str) {
         ws.mermaid.insert(k, r);
     }
     let body = fenced_body(src).to_string();
-    let theme = if env.th.dark { "dark" } else { "default" };
+    let theme = env.mermaid_theme.unwrap_or(if env.th.dark { "dark" } else { "default" });
     let key = hash_of((&body, theme));
     if !ws.mermaid.contains_key(&key) {
         if env.sync || cfg!(target_arch = "wasm32") {
@@ -132,7 +140,7 @@ fn mermaid(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str) {
     match ws.mermaid.get(&key) {
         Some(Rendered::Ok(svg)) => {
             let img = egui::Image::from_bytes(format!("bytes://mermaid-{key:x}.svg"), egui::load::Bytes::Shared(svg.clone()));
-            add_image(ui, img, ui.available_width(), Color32::WHITE, false);
+            add_image(ui, img, ui.available_width(), Color32::WHITE, env.image_scroll);
         }
         Some(Rendered::Err(e)) => {
             ui.label(RichText::new(format!("⚠ Mermaid : {e}")).small().color(Color32::from_rgb(230, 90, 90)));
@@ -234,13 +242,26 @@ pub fn row_height(ui: &Ui, t: &table::Table, r: usize, widths: &[f32], th: &Them
 }
 
 fn table(ui: &mut Ui, env: &Env, src: &str) {
+    if env.table_scroll {
+        // défilement : largeurs naturelles dans une zone qui défile horizontalement
+        egui::ScrollArea::horizontal().id_salt(("live_table_scroll", hash_of(src))).auto_shrink([false, true]).show(ui, |ui| {
+            ui.set_max_width(f32::INFINITY);
+            table_grid(ui, env, src, f32::INFINITY);
+        });
+    } else {
+        let w = ui.available_width();
+        table_grid(ui, env, src, w);
+    }
+}
+
+fn table_grid(ui: &mut Ui, env: &Env, src: &str, avail: f32) {
     let th = env.th;
     let Some(t) = table::parse(src) else {
         ui.label(RichText::new(src).monospace());
         return;
     };
     let n = t.ncols().max(1);
-    let widths = col_widths(&t, th, ui.available_width());
+    let widths = col_widths(&t, th, avail);
     let pad = vec2(8.0, 4.0);
     let top = ui.cursor().min;
     let mut y = top.y;
