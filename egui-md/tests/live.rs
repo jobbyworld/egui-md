@@ -369,3 +369,52 @@ fn caret_in_a_table_reveals_its_source() {
     assert!(h.state().text().contains("Z| a | b |"), "{:?}", h.state().text());
     let _ = n;
 }
+
+#[test]
+fn table_cells_are_edited_in_place() {
+    let mut h = harness("| Nom | Qté |\n|---|--:|\n| pomme | 3 |\n\nAprès\n");
+    // la table est en haut : clic dans la cellule d'en-tête « Nom » (marge du widget : 6 px)
+    click(&mut h, Pos2::new(30.0, 18.0));
+    h.run();
+    h.event(Event::Text("Z".into()));
+    h.run();
+    h.run();
+    let t = h.state().text().to_string();
+    assert!(t.starts_with("| NomZ"), "{t:?}");
+    assert!(t.ends_with("\n\nAprès\n"), "la table seule est réécrite : {t:?}");
+    // Tab jusqu'à la dernière cellule puis encore Tab : une ligne est ajoutée
+    let rows = |s: &str| s.lines().filter(|l| l.starts_with('|')).count();
+    let before = rows(&t);
+    for _ in 0..4 {
+        h.key_press(Key::Tab);
+        h.run();
+        h.run();
+    }
+    assert_eq!(rows(h.state().text()), before + 1, "{:?}", h.state().text());
+    h.event(Event::Text("kiwi".into()));
+    h.run();
+    h.run();
+    assert!(h.state().text().contains("| kiwi"), "{:?}", h.state().text());
+    // Échap : sortie, le caret revient dans le texte après la table
+    h.key_press(Key::Escape);
+    h.run();
+    h.run();
+    type_text(&mut h, "!");
+    assert!(h.state().text().contains("\n!"), "{:?}", h.state().text());
+    // Cmd+Z défait « ! », puis la table revient à l'original en peu de pas
+    for _ in 0..4 {
+        key(&mut h, Key::Z, Modifiers::COMMAND);
+    }
+    assert_eq!(h.state().text(), "| Nom | Qté |\n|---|--:|\n| pomme | 3 |\n\nAprès\n");
+}
+
+#[test]
+fn the_cursor_is_a_hand_over_a_checkbox() {
+    let mut h = harness("- [ ] tâche\n");
+    h.event(Event::PointerMoved(Pos2::new(8.0 + 26.0 - 12.0, 16.0)));
+    h.run();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    h.event(Event::PointerMoved(Pos2::new(120.0, 16.0)));
+    h.run();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text);
+}

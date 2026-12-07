@@ -7,6 +7,7 @@
 //! mise en page (virtualisée), l'entrée (souris, clavier, IME, presse-papiers) et le rendu.
 
 mod layout;
+mod table_edit;
 mod widgets;
 
 use std::cell::RefCell;
@@ -23,6 +24,7 @@ use md_core::live::{Doc, EditKind, Sel};
 
 use layout::{Caches, Layout, LayoutParams, Opts, QUOTE_W, Role};
 use md_core::live::syntax::WidgetKind;
+use table_edit::{Outcome, TableEdit};
 use widgets::{Env, WidgetState};
 
 use crate::theme::Theme;
@@ -65,6 +67,11 @@ pub struct LiveEditor {
     vars: std::collections::HashMap<String, String>,
     /// rendu statique en cours (export) : widgets rendus de façon synchrone
     exporting: bool,
+    /// table en cours d'édition cellule par cellule, et son rectangle (écran) à la dernière frame
+    table_edit: Option<TableEdit>,
+    table_rect: Option<Rect>,
+    /// id du widget (pour lui rendre le focus en sortant d'une table)
+    widget_id: Option<Id>,
 }
 
 /// Contexte de mise en page d'une frame.
@@ -95,6 +102,9 @@ impl LiveEditor {
             resolver: None,
             vars: Default::default(),
             exporting: false,
+            table_edit: None,
+            table_rect: None,
+            widget_id: None,
         }
     }
 
@@ -232,7 +242,9 @@ impl LiveEditor {
         let mut wikilink_clicked = None;
         let hover_link = resp.hover_pos().and_then(|p| lay.link_at(lay.src_at((p - origin).to_vec2())));
         if resp.hovered() {
-            let icon = if follow && hover_link.is_some() { CursorIcon::PointingHand } else { CursorIcon::Text };
+            // main : lien suivable, ou case à cocher cliquable
+            let over_task = !self.read_only && resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
+            let icon = if (follow && hover_link.is_some()) || over_task { CursorIcon::PointingHand } else { CursorIcon::Text };
             ui.ctx().set_cursor_icon(icon);
         }
 
@@ -245,12 +257,36 @@ impl LiveEditor {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let shift = ui.input(|i| i.modifiers.shift);
         let pressed = ui.input(|i| i.pointer.primary_pressed());
-        if pressed && resp.hovered() && !focused {
+        // clic dans une table affichée : édition de la cellule (le focus va au champ de la cellule)
+        let in_table = pointer.is_some_and(|p| self.table_rect.is_some_and(|r| r.contains(p)));
+        // la cellule visée : à l'appui on ne fait rien (le caret n'entre pas dans la table), l'édition
+        // commence au relâchement (un clic terminé hors du champ lui retirerait le focus)
+        let over_table = match pointer {
+            Some(p) if resp.hovered() && !in_table && !self.read_only && !shift && !follow => table_hit(&lay, p - origin, &th, ui),
+            _ => None,
+        };
+        let table_target = if resp.clicked() { over_table.clone() } else { None };
+        if pressed && resp.hovered() && !focused && over_table.is_none() && !in_table {
             ui.memory_mut(|m| m.request_focus(id));
         }
         if let Some(p) = pointer {
             let local = p - origin;
-            if pressed && resp.hovered() {
+            if pressed && resp.hovered() && !in_table && over_table.is_none() {
+                self.table_edit = None;
+            }
+            if let Some(te) = table_target.clone() {
+                {
+                    // le caret du document sort de la table (sinon elle s'afficherait en source)
+                    let w = lay.st.widgets.iter().find(|w| w.range.start == te.start).map(|w| w.range.end);
+                    if let Some(end) = w {
+                        self.doc.set_sel(Sel::caret((end + 1).min(self.doc.text.len())));
+                    }
+                    self.table_edit = Some(te);
+                    if focused {
+                        ui.memory_mut(|m| m.surrender_focus(id));
+                    }
+                }
+            } else if pressed && resp.hovered() && !in_table && over_table.is_none() {
                 let task = if self.read_only { None } else { task_hit(&lay, local, &th) };
                 if let Some(at) = task {
                     commands::toggle_task(&mut self.doc, at, now);
@@ -333,6 +369,11 @@ impl LiveEditor {
             }
         }
 
+        // le texte a changé par le clavier de l'éditeur : on quitte l'édition de table
+        if self.doc.version != version0 {
+            self.table_edit = None;
+        }
+        self.widget_id = Some(id);
         let changed = self.doc.version != version0;
         if changed || self.doc.sel != sel0 || kl.0 != self.key(&f) {
             // le caret ne reste jamais dans un préfixe dessiné dans la gouttière
@@ -345,6 +386,7 @@ impl LiveEditor {
             ui.ctx().request_repaint();
         }
 
+        self.table_rect = None;
         let first = kl.1.line_at_y(clip.min.y - origin.y);
         let last = kl.1.line_at_y(clip.max.y - origin.y);
         let dirty = self.paint(ui, &kl.1, rect, &th, first..=last, focused, moved);
@@ -440,7 +482,37 @@ impl LiveEditor {
                 };
                 let wr = wr.translate(origin);
                 let id = egui::Id::new(("live_widget", self.id_salt, k));
-                let h = widgets::show(ui, &mut self.ws, &env, &w.kind, &lay.text[w.range.clone()], wr, id);
+                let editing = self.table_edit.as_ref().is_some_and(|t| t.start == w.range.start) && v.role == Role::WidgetTop(k);
+                let h = if editing {
+                    let src = lay.text[w.range.clone()].to_string();
+                    let mut te = self.table_edit.take().unwrap();
+                    let r = ui.scope_builder(egui::UiBuilder::new().max_rect(wr).id_salt(id), |ui| table_edit::show(ui, th, &src, &mut te, id));
+                    self.table_rect = Some(r.response.rect);
+                    match r.inner {
+                        Outcome::None => self.table_edit = Some(te),
+                        Outcome::Changed(new) => {
+                            let now = ui.input(|i| i.time);
+                            self.doc.edit(w.range.clone(), &new, EditKind::Block, now);
+                            // le caret du document reste juste après la table
+                            let after = (w.range.start + new.len() + 1).min(self.doc.text.len());
+                            self.doc.sel = if sel.max() <= w.range.start { sel } else { Sel::caret(after) };
+                            self.table_edit = Some(te);
+                            dirty = true;
+                        }
+                        Outcome::Exit(after) => {
+                            let len = self.doc.text.len();
+                            let p = if after { (w.range.end + 1).min(len) } else { w.range.start.saturating_sub(1) };
+                            self.doc.set_sel(Sel::caret(p));
+                            if let Some(wid) = self.widget_id {
+                                ui.memory_mut(|m| m.request_focus(wid));
+                            }
+                            dirty = true;
+                        }
+                    }
+                    r.response.rect.height()
+                } else {
+                    widgets::show(ui, &mut self.ws, &env, &w.kind, &lay.text[w.range.clone()], wr, id)
+                };
                 dirty |= lay.record_widget_h(k, h, wr.height());
                 if focused && sel.min() <= w.range.start && sel.max() >= w.range.end && !sel.is_empty() && v.role != Role::Preview(k) {
                     painter.rect_filled(wr, 2.0, th.sel_fill);
@@ -684,6 +756,19 @@ fn row_edge(lay: &Layout, b: usize, start: bool) -> usize {
     let c = CCursor::new(lay.disp_of(i, b));
     let e = if start { g.cursor_begin_of_row(&c) } else { g.cursor_end_of_row(&c) };
     lay.src_of(i, e.index.0)
+}
+
+/// Clic sur une table affichée (non éditée en source) : cellule visée.
+fn table_hit(lay: &Layout, local: Pos2, th: &Theme, ui: &Ui) -> Option<TableEdit> {
+    let i = lay.line_at_y(local.y);
+    let Role::WidgetTop(k) = lay.views[i].role else { return None };
+    let w = &lay.st.widgets[k];
+    if w.kind != WidgetKind::Table {
+        return None;
+    }
+    let (_, wr) = lay.widget_rect(i)?;
+    let cell = table_edit::hit(&lay.text[w.range.clone()], th, wr.width(), ui, local - wr.min)?;
+    Some(TableEdit { start: w.range.start, cell, focus: true })
 }
 
 fn task_hit(lay: &Layout, local: Pos2, th: &Theme) -> Option<usize> {

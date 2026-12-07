@@ -139,8 +139,19 @@ module séparé), pour ne jamais casser la démo.
   caret n'y est pas). Mermaid rendu en arrière-plan (synchrone dans `show_static`). Inclusions : notes
   Markdown (résolveur, section, garde anti-cycle, rendu statique imbriqué), images, formats de l'hôte
   (`EmbedHost`). Hauteurs des widgets mesurées et gardées en cache.
-  Reste : édition des tables cellule par cellule, repli des callouts au clic, décalage des titres et
+  **Tables éditées cellule par cellule** (clic → champ de la cellule ; Tab / Maj+Tab, Entrée, ↑↓, Échap ;
+  Tab sur la dernière cellule ajoute une ligne ; clic droit : insérer / supprimer lignes et colonnes,
+  alignement ; la table est réécrite en forme normalisée, frappes rapprochées = un pas d'annulation).
+  Curseur « main » au survol des cases à cocher et des liens suivables.
+  Reste : repli des callouts au clic, décalage des titres et
   numérotation continue dans les inclusions, frontmatter (panneau de propriétés), images collées.
+
+**TODO**
+- Liens wiki dans Mermaid : `[[note#section|libellé]]` dans un nœud (ex. `A["[[Note]]"]` ou syntaxe
+  `click A "[[Note]]"`) rendu comme libellé cliquable ; clic (Cmd+clic en édition) → `wikilink_clicked`,
+  cible absente atténuée (`set_wiki_exists`). Piste : réécrire les wikilinks en libellés avant le rendu
+  `mermaid-svg`, retrouver la boîte de chaque nœud dans le SVG produit pour la zone cliquable ; dans le PDF,
+  les exposer dans `StaticLayout::links`.
 
 **Exigence permanente** : tout nouveau widget (phase 3 : images, tables, callouts, Mermaid, code coloré,
 inclusions…) doit aussi se rendre en lecture seule et dans `show_static` (export PDF : pas d'état d'édition,

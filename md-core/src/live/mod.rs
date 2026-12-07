@@ -82,6 +82,8 @@ pub enum EditKind {
     Delete,
     /// composition IME : toute la composition forme un pas
     Ime,
+    /// réécriture répétée d'un même bloc (cellule de table) : les réécritures rapprochées forment un pas
+    Block,
     Other,
 }
 
@@ -168,7 +170,7 @@ impl Doc {
                 Change { range: p.range.start..n.range.end, insert: p.insert.clone() }
             }
             // IME : la préédition remplace le texte inséré par le pas précédent
-            EditKind::Ime if n.range.start == p.range.start && removed.len() == p.range.len() => {
+            EditKind::Ime | EditKind::Block if n.range.start == p.range.start && removed.len() == p.range.len() => {
                 Change { range: n.range.clone(), insert: p.insert.clone() }
             }
             // retour arrière : on efface juste avant ; suppr. : juste au même endroit
@@ -309,6 +311,16 @@ mod tests {
         assert_eq!(d.text, "café");
         d.undo();
         assert_eq!(d.text, "caf");
+    }
+
+    #[test]
+    fn block_rewrites_are_grouped() {
+        let mut d = Doc::new("x\n|a|\ny");
+        d.edit(2..5, "| ab |", EditKind::Block, 0.0);
+        d.edit(2..8, "| abc |", EditKind::Block, 0.3);
+        assert_eq!(d.text, "x\n| abc |\ny");
+        d.undo();
+        assert_eq!(d.text, "x\n|a|\ny");
     }
 
     #[test]

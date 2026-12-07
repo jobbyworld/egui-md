@@ -198,15 +198,9 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
     job
 }
 
-fn table(ui: &mut Ui, env: &Env, src: &str) {
-    let th = env.th;
-    let Some(t) = table::parse(src) else {
-        ui.label(RichText::new(src).monospace());
-        return;
-    };
+/// Largeurs des colonnes : selon le contenu, réduites proportionnellement à la largeur disponible.
+pub fn col_widths(t: &table::Table, th: &Theme, avail: f32) -> Vec<f32> {
     let n = t.ncols().max(1);
-    let avail = ui.available_width();
-    // largeurs de colonnes : selon le contenu, réduites proportionnellement si besoin
     let mut widths: Vec<f32> = (0..n)
         .map(|c| {
             let chars = std::iter::once(&t.header).chain(t.rows.iter()).filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(1);
@@ -217,6 +211,31 @@ fn table(ui: &mut Ui, env: &Env, src: &str) {
     if total > avail {
         widths.iter_mut().for_each(|w| *w = (*w * avail / total).max(24.0));
     }
+    widths
+}
+
+/// Hauteur de la ligne `r` (0 = en-tête) de la table.
+pub fn row_height(ui: &Ui, t: &table::Table, r: usize, widths: &[f32], th: &Theme) -> f32 {
+    let row = if r == 0 { &t.header } else { &t.rows[r - 1] };
+    widths
+        .iter()
+        .enumerate()
+        .map(|(c, w)| {
+            let txt = row.get(c).map_or("", |s| s.as_str());
+            ui.ctx().fonts_mut(|f| f.layout_job(rich_job(txt, th, th.base, th.text, w - 16.0))).size().y
+        })
+        .fold(0.0, f32::max)
+        + 8.0
+}
+
+fn table(ui: &mut Ui, env: &Env, src: &str) {
+    let th = env.th;
+    let Some(t) = table::parse(src) else {
+        ui.label(RichText::new(src).monospace());
+        return;
+    };
+    let n = t.ncols().max(1);
+    let widths = col_widths(&t, th, ui.available_width());
     let pad = vec2(8.0, 4.0);
     let top = ui.cursor().min;
     let mut y = top.y;
