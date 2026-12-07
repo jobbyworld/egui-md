@@ -517,7 +517,7 @@ impl Layout {
             && let WidgetKind::Callout { ty, title, .. } = &self.st.widgets[k].kind
             && i == self.st.widgets[k].lines.start
         {
-            let (color, default) = crate::blocks::callout_style(ty);
+            let (color, default) = crate::style::callout_style(ty);
             let s = &text[content..l.end];
             let mut m = s.find(']').map_or(0, |x| x + 1);
             if s[m..].starts_with(['+', '-']) {

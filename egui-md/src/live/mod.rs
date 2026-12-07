@@ -8,6 +8,7 @@
 
 mod complete;
 mod search;
+mod snippets;
 mod layout;
 mod table_edit;
 mod widgets;
@@ -36,7 +37,7 @@ use md_core::live::Change;
 
 pub use md_core::live as model;
 
-pub struct LiveOutput {
+pub struct Output {
     pub changed: bool,
     pub response: egui::Response,
     /// lien cliqué (Cmd/Ctrl+clic, ou clic simple en lecture seule)
@@ -48,7 +49,7 @@ pub struct LiveOutput {
 /// Clé de validité d'une mise en page : texte, sélection, révélation, largeur, thème, numéros de titres.
 type LayKey = (u64, Sel, bool, u32, u32, bool, bool, u64);
 
-pub struct LiveEditor {
+pub struct MarkdownEditor {
     pub doc: Doc,
     id_salt: Id,
     /// abscisse visée par ↑/↓ (relative au widget)
@@ -127,9 +128,9 @@ struct Frame<'a> {
     focused: bool,
 }
 
-impl LiveEditor {
+impl MarkdownEditor {
     pub fn new(markdown: &str) -> Self {
-        LiveEditor {
+        MarkdownEditor {
             doc: Doc::new(markdown),
             id_salt: Id::new("egui_md_live"),
             desired_x: None,
@@ -325,6 +326,11 @@ impl LiveEditor {
         self.floating_toc = on;
     }
 
+    /// Fait défiler jusqu'au titre de rang `index` (`TocItem::index`) à la prochaine frame.
+    pub fn scroll_to_heading(&mut self, index: usize) {
+        self.scroll_to = Some(index);
+    }
+
     /// Titres du texte et leur position à l'écran à la dernière frame (sommaire de l'hôte).
     pub fn toc_items(&self) -> Vec<TocItem> {
         self.toc_items.clone()
@@ -416,6 +422,24 @@ impl LiveEditor {
         &self.doc.text
     }
 
+    /// Le Markdown du document (exactement le texte édité).
+    pub fn to_markdown(&self) -> String {
+        self.doc.text.clone()
+    }
+
+    /// Remplace tout le texte (nouvelle note) : historique, sélection et état d'édition remis à zéro.
+    pub fn set_markdown(&mut self, markdown: &str) {
+        if markdown == self.doc.text {
+            return;
+        }
+        self.doc = Doc::new(markdown);
+        self.st = None;
+        self.lay = None;
+        self.menu = None;
+        self.table_edit = None;
+        self.preedit = None;
+    }
+
     /// Nombre de lignes mises en page lors de la dernière frame (virtualisation).
     pub fn laid_out_lines(&self) -> usize {
         self.lay.as_ref().map_or(0, |l| l.1.built_count())
@@ -473,7 +497,7 @@ impl LiveEditor {
     }
 
     /// L'éditeur dans sa propre zone de défilement (avec le sommaire flottant).
-    pub fn show(&mut self, ui: &mut Ui) -> LiveOutput {
+    pub fn show(&mut self, ui: &mut Ui) -> Output {
         self.search_keys(ui);
         if self.search.is_some() {
             self.search_ui(ui);
@@ -507,7 +531,7 @@ impl LiveEditor {
     }
 
     /// L'éditeur dans le flux de l'`ui` (la zone de défilement est celle de l'hôte).
-    pub fn show_flow(&mut self, ui: &mut Ui) -> LiveOutput {
+    pub fn show_flow(&mut self, ui: &mut Ui) -> Output {
         #[cfg(feature = "svg-text")]
         crate::svgtext::install(ui.ctx());
         if !self.bar_drawn {
@@ -717,7 +741,7 @@ impl LiveEditor {
         if dirty {
             ui.ctx().request_repaint();
         }
-        LiveOutput { changed, response: resp, link_clicked, wikilink_clicked }
+        Output { changed, response: resp, link_clicked, wikilink_clicked }
     }
 
     /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
@@ -808,17 +832,17 @@ impl LiveEditor {
         }
         // les fonctions de l'ancien éditeur comptent en caractères
         let ch = text[..head].chars().count();
-        let byte = |c: usize| crate::text::byte_of(text, c);
+        let byte = |c: usize| snippets::byte_of(text, c);
         if self.slash_menu
-            && let Some((start, q)) = crate::text::open_slash(text, ch)
+            && let Some((start, q)) = snippets::open_slash(text, ch)
         {
-            let items = crate::text::slash_matches(&q).into_iter().map(|(label, snip)| complete::Item { label, insert: snip, detail: String::new() }).collect();
+            let items = snippets::slash_matches(&q).into_iter().map(|(label, snip)| complete::Item { label, insert: snip, detail: String::new() }).collect();
             return Some((byte(start), items));
         }
         if self.emoji_completion
-            && let Some((start, q)) = crate::text::open_emoji(text, ch)
+            && let Some((start, q)) = snippets::open_emoji(text, ch)
         {
-            let items = crate::text::emoji_matches(&q, 12).into_iter().map(|(label, e)| complete::Item { label, insert: e, detail: String::new() }).collect();
+            let items = snippets::emoji_matches(&q, 12).into_iter().map(|(label, e)| complete::Item { label, insert: e, detail: String::new() }).collect();
             return Some((byte(start), items));
         }
         None
@@ -990,7 +1014,7 @@ impl LiveEditor {
                 let w = &lay.st.widgets[k];
                 match &w.kind {
                     WidgetKind::Callout { ty, .. } => {
-                        let (c, _) = crate::blocks::callout_style(ty);
+                        let (c, _) = crate::style::callout_style(ty);
                         painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(0.12));
                         painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
                         callout = Some(c);
@@ -1015,7 +1039,7 @@ impl LiveEditor {
                     let hit = Rect::from_center_size(pos2(rect.min.x - numbers - CHEVRON_W / 2.0, cy), vec2(18.0, 18.0));
                     let r = ui.interact(hit, egui::Id::new(("live_fold", self.id_salt, gi)), Sense::click());
                     let folded = self.folded.contains(&gi);
-                    crate::blocks::triangle(ui, hit.shrink(5.0), !folded, if r.hovered() { th.strong } else { th.weak });
+                    crate::style::triangle(ui, hit.shrink(5.0), !folded, if r.hovered() { th.strong } else { th.weak });
                     if r.clicked() {
                         if folded {
                             self.folded.remove(&gi);

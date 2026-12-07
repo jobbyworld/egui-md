@@ -1,72 +1,68 @@
 # egui-md
 
-Éditeur Markdown pour [egui](https://github.com/emilk/egui) où l'on **édite directement dans le rendu** (pas de
-prévisualisation côte à côte). Le document est un arbre de blocs ; chaque type de bloc a son widget.
+Éditeur Markdown **WYSIWYG** pour [egui](https://github.com/emilk/egui), qui fonctionne comme Typora ou le mode
+« Live Preview » d'Obsidian : un seul flux de texte (la sélection traverse librement titres, paragraphes et listes),
+la syntaxe s'efface du rendu sauf là où se trouve le caret, et des widgets remplacent les images, tables, schémas
+et inclusions tant que le caret n'y est pas.
 
-- `md-core` : le modèle, sans dépendance à egui. Markdown → blocs → Markdown **octet pour octet** (diffs git propres),
-  annulation globale, frontmatter YAML édité ligne par ligne.
+- `md-core` : le modèle, sans egui (`md_core::live`) — texte Markdown, sélection, transactions, annulation par
+  changements inverses, structure du document, commandes d'édition. Le fichier enregistré est **exactement** le
+  texte édité (aucun reformatage, diffs git propres).
 - `egui-md` : le widget `MarkdownEditor`.
 
 ## Utilisation
 
 ```rust
 let mut editor = egui_md::MarkdownEditor::new("# Titre\n\nTexte\n");
-editor.set_document_path("/docs/cours/index.md"); // chemins relatifs, formats étendus
+editor.set_document_path("/docs/cours/index.md"); // chemins relatifs des images et inclusions
 // dans la boucle egui (l'hôte appelle egui_extras::install_image_loaders pour les images) :
-let out = editor.show(ui);
+let out = editor.show(ui);                         // ou show_flow(ui) dans la zone de défilement de l'hôte
 if out.changed { std::fs::write(path, editor.to_markdown())?; }
-if let Some(url) = out.link_clicked { /* clic sur un lien */ }
-if let Some(note) = out.wikilink_clicked { /* clic sur [[note#section]] */ }
+if let Some(url) = out.link_clicked { /* Cmd/Ctrl+clic sur un lien */ }
+if let Some(note) = out.wikilink_clicked { /* Cmd/Ctrl+clic sur [[note#section]] */ }
 ```
 
-Exemple complet : `cargo run -p egui-md --example demo [fichier.md]`.
+Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de droite : source en direct).
 
-## Blocs et fonctions
+## Ce que l'on voit et ce que l'on fait
 
 | | |
 |---|---|
-| Texte | marqueurs masqués hors de la ligne du curseur, liens, tâches `- [ ]` cliquables, Cmd+B/I/E |
-| Code | fence + langage, coloration (syntect, Gherkin intégré) |
-| Callouts | `> [!type]`, repliables, sous-blocs |
-| Tables | édition par cellule, ajout/suppression ligne/colonne, alignement, Tab/Entrée |
-| Image | locale/URL, SVG |
-| Mermaid | rendu SVG pur Rust, dernier rendu valide conservé pendant la saisie |
-| Inclusions | `![[note#section]]`, `![[note#{variable}]]` (variables du frontmatter, héritées) |
-| Formats étendus | `![[vues.vues]]`, `![[x.base]]` : le widget est fourni par l'hôte (`EmbedHost`) |
-| Frontmatter | panneau de propriétés typées (hôte : types, widget d'édition, formatteur) |
-| `[TOC]` | table des matières numérotée et cliquable |
-| Wikilinks | `[[cible#section\|alias]]`, orphelins signalés, autocomplétion `[[` (`WikiHost`) |
-| Saisie | menu `/` (19 blocs), emojis `:nom`, barre de format flottante sur sélection |
-| Lignes | Alt+↑ / Alt+↓ : réordonne les lignes sélectionnées (texte et code) |
-| Navigation | ↑/↓ entre blocs, sélection de blocs entiers (glisser, Maj, Échap), Suppr/Cmd+C/X/V/A |
-| Recherche | Cmd+F, Cmd+G, remplacer / tout remplacer (texte, code, cellules) |
-| Divers | annulation globale, mode source brut (`set_source_mode`), lecture seule, virtualisation |
+| Texte | gras, italique, barré, `code`, `==surligné==`, liens, liens wiki `[[cible#section\|alias]]` : syntaxe visible seulement sous le caret |
+| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`), sommaire flottant (`set_floating_toc`) |
+| Listes | puces, numéros recalculés (règle CommonMark, la source n'est pas réécrite), cases à cocher cliquables ; Entrée continue la liste, Tab / Maj+Tab indentent |
+| Code | coloration (syntect, Gherkin intégré), langage affiché, fences visibles seulement dans le bloc |
+| Callouts | `> [!type]± titre` teintés, titre par défaut, repliés (`-`) tant que le caret n'y est pas |
+| Tables | grille ; clic dans une cellule pour l'éditer, Tab / Entrée, clic droit : lignes, colonnes, alignement |
+| Images, Mermaid | `![alt\|400](src)` seule sur sa ligne, ```` ```mermaid ```` (rendu en arrière-plan) ; caret dedans : source + aperçu dessous |
+| Inclusions | `![[note#section]]` (titres décalés et numérotés à la suite), images, formats de l'hôte (`EmbedHost`) |
+| Frontmatter | panneau « Propriétés » typé (`PropertyHost`) ; caret dedans : source YAML |
+| Saisie | menu `/`, émojis `:nom`, complétion `[[` (`WikiHost::suggest`), Cmd+B / Cmd+I, Alt+↑ / Alt+↓ déplacent les lignes, IME |
+| Recherche | Cmd+F, Entrée / Cmd+G, remplacer, tout remplacer (une étape d'annulation) |
+| Export | `show_static(ui) -> StaticLayout` : tout le document sans état d'édition (titres et liens positionnés) pour le PDF |
 
 ## Hooks de l'hôte
 
 | API | Rôle |
 |---|---|
-| `set_property_host(impl PropertyHost)` | types des propriétés, widget d'édition, formatteur YAML, suggestions |
-| `set_wikilink_host(impl WikiHost)` | `exists(cible)`, `suggest(requête)` |
-| `set_embed_host(impl EmbedHost)` | widget des inclusions `.vues`, `.base`… ; reçoit un `EmbedCtx` (cible, section, chemin, frontmatter, variables) |
+| `set_wikilink_host(impl WikiHost)` | `exists(cible)` (lien atténué si absente), `suggest(requête)` |
+| `set_embed_host(impl EmbedHost)` | widget des inclusions `.vues`, `.base`… (reçoit un `EmbedCtx`) |
 | `set_include_resolver(fn(&str) -> Option<String>)` | contenu des notes pour `![[nom]]` |
-| `set_variable(nom, valeur)` | variable de contexte par défaut (le frontmatter l'emporte) |
-| `set_base_dir`, `set_document_path` | chemins relatifs |
-| `set_read_only`, `set_slash_menu`, `set_emoji_completion` | options |
-| `set_max_width(Some(w))` | colonne de contenu centrée, largeur maximale |
-| `set_overflow(Overflow::Shrink \| Scroll)` | tableaux/images/schémas/code plus larges que la colonne : réduits proportionnellement (défaut) ou défilement horizontal dans le bloc |
+| `set_property_host(impl PropertyHost)` / `set_property_types` | types, éditeurs et format des propriétés |
+| `set_numbering_start` / `numbering_end` | numérotation continuée entre documents |
+| `set_max_width`, `set_default_width`, `set_align`, `set_wide_blocks` | colonne de contenu |
+| `set_overflow`, `set_table_overflow`, `set_max_image_width`, `set_mermaid_theme` | débordement et rendu des widgets |
+| `folded_headings` / `set_folded_headings`, `heading_count`, `toc_items`, `scroll_to_heading` | plan et sections repliées |
+| `set_plain_link_click`, `set_slash_menu`, `set_emoji_completion` | options |
 
 ## Features Cargo (`egui-md`)
 
-`default = ["syntect", "mermaid", "emoji"]` — chacune se désactive (`default-features = false`) pour alléger la
-compilation : sans `syntect`, le code reste monochrome (Gherkin conservé) ; sans `mermaid`, les diagrammes restent du
-texte éditable ; sans `emoji`, pas de complétion `:nom`.
+`default = ["syntect", "mermaid", "emoji", "svg-text"]` — chacune se désactive (`default-features = false`).
 
 ## Performances (release)
 
-Document de 246 Ko / 4 000 blocs : analyse 14 ms ; 1re frame ≈ 60 ms puis ≈ 3 ms par frame
-(virtualisation : hauteurs mesurées en cache, estimées pour les blocs jamais dessinés). `cargo test -p egui-md --release --test perf -- --ignored --nocapture`.
-**Compiler en release** pour les gros documents.
+20 000 lignes / 1,4 Mo : frame sans changement ≈ 15 µs, flèche ≈ 0,2 ms, frappe ≈ 3 ms (seules les lignes visibles
+sont mises en page, hauteurs en cache). `cargo test -p egui-md --release --test editor perf -- --ignored --nocapture`.
 
 ## Démo web (WASM)
 
@@ -78,25 +74,12 @@ cd demo-web && trunk serve        # http://localhost:8080
 cargo run -p egui-md-demo-web     # la même démo en natif
 ```
 
-Publication : `.github/workflows/pages.yml` construit la démo (`trunk build --release`) et la déploie sur GitHub Pages à
-chaque push sur `main` (réglages du dépôt → Pages → source « GitHub Actions »).
+## Tests
 
-## Tests visuels
+`cargo test --workspace` ; tests d'interaction et images de référence (egui_kittest) dans
+`egui-md/tests/editor.rs` et `egui-md/tests/snapshots/`, à régénérer avec `UPDATE_SNAPSHOTS=1`.
 
-`cargo test -p egui-md --test snapshots` (egui_kittest, rendu wgpu) ; références dans `egui-md/tests/snapshots/`, à régénérer avec `UPDATE_SNAPSHOTS=1`. Le harnais tolère les glyphes absents de sa police minimale : l'application hôte doit fournir des polices couvrant ← ↑ ↓ × ▾ • ¶.
-
-## Limites connues
-
-Pas de sélection multi-cellules ni de glisser-déposer de blocs ; mermaid rendu de façon synchrone ; pas de HTML riche ;
-la recherche ignore frontmatter, titres de callouts et inclusions ; IME à valider ; WASM : compile (`wasm32-unknown-unknown`), non exécuté dans un navigateur ; AccessKit : champs nommés (tests), pas de rôles riches par bloc.
-Voir `docs/PLAN.md` et `docs/ANALYSE.md`.
-
-## Export (PDF…)
-
-`MarkdownEditor::show_static(ui) -> StaticLayout` rend le document en lecture seule, sans
-virtualisation, à la largeur de l'`ui` (frontmatter masqué, callouts dépliés, pas de cadres
-bruts) et renvoie la position des titres (`headings`), des liens (`links`) et la hauteur
-totale. C'est le point d'entrée du crate séparé `egui-md-pdf` (rendu hors écran, découpe en pages).
+Conception et état : `docs/PLAN-WYSIWYG.md`.
 
 ## Licence
 

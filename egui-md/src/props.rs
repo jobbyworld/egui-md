@@ -8,10 +8,7 @@
 //!
 //! Toutes les méthodes ont une implémentation par défaut : on ne surcharge que ce dont on a besoin.
 
-use crate::blocks::Cx;
-use crate::{Edit, widgets};
 use egui::{Color32, Id, Key, Margin, RichText, TextEdit, Ui};
-use md_core::Block;
 use md_core::frontmatter::{self as fm, Edit as FmEdit, Value};
 use std::collections::HashMap;
 
@@ -501,35 +498,6 @@ fn chips(ui: &mut Ui, cx: &PropCtx<'_>, items: &mut Vec<String>) -> bool {
 
 // ---------------------------------------------------------------- panneau
 
-pub fn show_frontmatter(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
-    let parsed = fm::read(&b.source);
-    if !parsed.present {
-        return widgets::show_raw(ui, cx.st, cx.th, b, path, cx.ed, "frontmatter");
-    }
-    let host: std::rc::Rc<dyn PropertyHost> = cx.st.props.clone().unwrap_or_else(|| std::rc::Rc::new(TypeMap::default()));
-    let mut open = !*cx.st.folded.get(&b.id).unwrap_or(&false);
-    let mut raw = cx.st.fm_raw.contains(&b.id);
-    let mut error = cx.st.fm_error.take();
-    let th = cx.th.clone();
-    let ro = cx.st.read_only;
-    let mut raw_edit = |ui: &mut Ui| widgets::show_raw(ui, cx.st, &th, b, path, cx.ed, "yaml");
-    let out = panel(
-        ui,
-        Panel { th: &th, read_only: ro, host, id: crate::gid(("mdprop", b.id)), open: &mut open, raw: Some(&mut raw), error: &mut error },
-        &b.source,
-        &mut raw_edit,
-    );
-    cx.st.folded.insert(b.id, !open);
-    if raw {
-        cx.st.fm_raw.insert(b.id);
-    } else {
-        cx.st.fm_raw.remove(&b.id);
-    }
-    cx.st.fm_error = error;
-    if let Some(new_source) = out {
-        *cx.ed = Some(Edit::Source { path: path.to_vec(), new_source, caret: 0 });
-    }
-}
 
 /// Paramètres du panneau « Propriétés ».
 pub(crate) struct Panel<'a> {

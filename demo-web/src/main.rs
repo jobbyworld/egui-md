@@ -50,10 +50,6 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         egui::Panel::left("toc").default_size(210.0).show(ui, |ui| {
             ui.heading("egui-md");
-            let src = self.ed.is_source_mode();
-            if ui.selectable_label(src, "Mode source").clicked() {
-                self.ed.set_source_mode(!src);
-            }
             if ui.checkbox(&mut self.narrow, "Colonne 640 px").changed() {
                 self.ed.set_max_width(self.narrow.then_some(640.0));
             }
@@ -61,12 +57,11 @@ impl eframe::App for App {
                 self.ed.set_overflow(if self.scroll { Overflow::Scroll } else { Overflow::Shrink });
             }
             ui.separator();
-            let outline: Vec<(usize, u8, String)> = self.ed.doc.outline().into_iter().map(|(i, h)| (i, h.level, h.text.clone())).collect();
-            for (idx, level, text) in outline {
+            for t in self.ed.toc_items() {
                 ui.horizontal(|ui| {
-                    ui.add_space(8.0 * (level as f32 - 1.0));
-                    if ui.link(text).clicked() {
-                        self.ed.scroll_to_block(idx);
+                    ui.add_space(8.0 * t.depth as f32);
+                    if ui.link(t.text).clicked() {
+                        self.ed.scroll_to_heading(t.index);
                     }
                 });
             }

@@ -15,94 +15,8 @@ use syntect::parsing::SyntaxSet;
 #[cfg(feature = "syntect")]
 use syntect::util::LinesWithEndings;
 
-/// Un bloc de code fencé décomposé. `compose` redonne le source.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CodeParts {
-    pub indent: String,
-    pub fence: String,
-    pub info: String,
-    /// corps tel qu'affiché (sans le dernier saut de ligne)
-    pub body: String,
-    /// ligne de fermeture (avec son saut de ligne éventuel), vide si absente
-    pub close: String,
-    /// lignes vides après le bloc
-    pub trail: String,
-    /// bloc non fermé dont le dernier ligne se terminait par `\n`
-    pub open_nl: bool,
-}
 
-pub fn parse(src: &str) -> Option<CodeParts> {
-    let mut lines = src.split_inclusive('\n');
-    let first = lines.next()?;
-    let t = first.trim_start_matches(' ');
-    let indent_len = first.len() - t.len();
-    if indent_len > 3 {
-        return None;
-    }
-    let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
-    let n = t.chars().take_while(|x| *x == c).count();
-    if n < 3 {
-        return None;
-    }
-    let fence = c.to_string().repeat(n);
-    let info = t[n..].trim().to_string();
-    let mut body = String::new();
-    let mut close = String::new();
-    let mut trail = String::new();
-    let mut closed = false;
-    for l in lines {
-        if closed {
-            trail.push_str(l);
-            continue;
-        }
-        let lt = l.trim_start_matches(' ');
-        let run = lt.chars().take_while(|x| *x == c).count();
-        if l.len() - lt.len() <= 3 && run >= n && lt[run..].trim().is_empty() {
-            close = l.to_string();
-            closed = true;
-        } else {
-            body.push_str(l);
-        }
-    }
-    // les lignes vides après la fermeture sont dans `trail` ; la fermeture garde son `\n`
-    let open_nl = close.is_empty() && body.ends_with('\n');
-    let disp = body.strip_suffix('\n').unwrap_or(&body).to_string();
-    Some(CodeParts {
-        indent: first[..indent_len].to_string(),
-        fence,
-        info,
-        body: disp,
-        close,
-        trail,
-        open_nl,
-    })
-}
 
-impl CodeParts {
-    pub fn open_line(&self) -> String {
-        format!("{}{}{}", self.indent, self.fence, self.info)
-    }
-
-    pub fn compose(&self) -> String {
-        let mut s = self.open_line();
-        s.push('\n');
-        s.push_str(&self.body);
-        if !self.body.is_empty() && !self.close.is_empty() {
-            s.push('\n');
-        }
-        if self.close.is_empty() && self.open_nl && !self.body.is_empty() {
-            s.push('\n');
-        }
-        s.push_str(&self.close);
-        s.push_str(&self.trail);
-        s
-    }
-
-    /// nombre de caractères avant le corps dans `compose()`
-    pub fn body_start(&self) -> usize {
-        self.open_line().chars().count() + 1
-    }
-}
 
 pub struct Highlighter {
     #[cfg(feature = "syntect")]
@@ -280,25 +194,5 @@ fn gherkin_inline(job: &mut LayoutJob, s: &str, th: &Theme, string: Color32, par
 mod tests {
     use super::*;
 
-    #[test]
-    fn parts_roundtrip() {
-        for s in [
-            "```rust\nfn main() {}\n```\n\n",
-            "```\n```",
-            "~~~py\nx\n\ny\n~~~\n",
-            "  ```js\n  a\n  ```\n",
-            "```rust\nunclosed\n",
-        ] {
-            let p = parse(s).unwrap_or_else(|| panic!("{s:?}"));
-            assert_eq!(p.compose(), s, "{s:?}");
-        }
-        assert!(parse("    indenté\n").is_none());
-        assert_eq!(parse("```rust\nx\n```\n").unwrap().info, "rust");
-    }
 
-    #[test]
-    fn longer_fence_not_closed_by_shorter() {
-        let p = parse("````\n```\ninner\n```\n````\n").unwrap();
-        assert_eq!(p.body, "```\ninner\n```");
-    }
 }

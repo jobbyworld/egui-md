@@ -4,13 +4,7 @@
 //! avoir installé les loaders : `egui_extras::install_image_loaders(ctx)` (features `all_loaders`
 //! et `svg_text` pour le texte des diagrammes).
 
-use crate::blocks::Cx;
-use crate::code;
-use crate::theme::Theme;
-use crate::widgets::{self, widget_id};
-use crate::{Edit, MarkdownEditor, State};
 use egui::{Color32, RichText, Ui};
-use md_core::Block;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -30,25 +24,6 @@ pub(crate) fn hash_of<T: Hash>(t: T) -> u64 {
 
 // ---------------------------------------------------------------- Image
 
-/// `![alt](src "titre")` → (alt, src)
-pub fn parse_image(source: &str) -> Option<(String, String)> {
-    let t = source.trim();
-    let rest = t.strip_prefix("![")?;
-    let close = rest.find("](")?;
-    let alt = rest[..close].to_string();
-    let inner = rest[close + 2..].strip_suffix(')')?;
-    let inner = inner.trim();
-    let src = if let Some(s) = inner.strip_prefix('<') {
-        s.split('>').next()?.to_string()
-    } else {
-        // retire un titre éventuel ` "titre"`
-        match inner.find(" \"") {
-            Some(i) => inner[..i].to_string(),
-            None => inner.to_string(),
-        }
-    };
-    Some((alt, src))
-}
 
 /// Un chemin écrit toujours avec des `/`, quel que soit le système (`C:\docs\a.png` donne `C:/docs/a.png`) : les
 /// chemins qui sortent d'egui-md (URI des images, cible des inclusions) sont les mêmes partout.
@@ -132,49 +107,6 @@ pub(crate) fn add_image(ui: &mut Ui, img: egui::Image<'_>, w: f32, tint: Color32
     }
 }
 
-pub fn show_image(
-    ui: &mut Ui,
-    st: &mut State,
-    th: &Theme,
-    b: &Block,
-    path: &[usize],
-    ed: &mut Option<Edit>,
-) {
-    if let Some((alt, src)) = parse_image(&b.source) {
-        // variables du contexte dans le chemin : `![](img/{parcours}.png)`
-        let (src, _) = substitute(&src, &st.vars);
-        let uri = image_uri(&src, st.base_dir.as_deref());
-        let w = st.max_image_width.map_or(ui.available_width(), |m| m.min(ui.available_width()));
-        // le titre de l'image devient sa source (éditable sur place) au survol
-        let title = if alt.is_empty() { format!("🖼 {src}") } else { format!("🖼 {alt} · {src}") };
-        widgets::show_title_source(ui, st, th, b, path, ed, "image", &title);
-        // on interroge le loader nous-mêmes pour pouvoir dire *pourquoi* une image ne s'affiche pas
-        match ui.ctx().try_load_image(&uri, egui::SizeHint::default()) {
-            Err(e) => {
-                let msg = match e {
-                    egui::load::LoadError::NoImageLoaders => "aucun loader d'images installé : l'application hôte doit appeler egui_extras::install_image_loaders(ctx)".to_string(),
-                    other => other.to_string(),
-                };
-                ui.label(
-                    RichText::new(format!("⚠ image non chargée ({alt}) : {msg}"))
-                        .small()
-                        .color(Color32::from_rgb(230, 90, 90)),
-                );
-                ui.label(RichText::new(&uri).small().monospace().color(th.weak));
-            }
-            Ok(_) => {
-                let img = egui::Image::new(uri)
-                    .max_width(w)
-                    .max_height(560.0)
-                    .corner_radius(4.0)
-                    .alt_text(alt);
-                add_image(ui, img, w, Color32::WHITE, st.overflow_scroll);
-            }
-        }
-    } else {
-        widgets::show_raw(ui, st, th, b, path, ed, "image");
-    }
-}
 
 // ---------------------------------------------------------------- Mermaid
 
@@ -208,186 +140,9 @@ impl Default for MermaidChan {
     }
 }
 
-pub fn show_mermaid(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
-    let th = cx.th;
-    let ctx = ui.ctx().clone();
-    let body = code::parse(&b.source).map(|p| p.body).unwrap_or_default();
-    let theme_name = cx
-        .st
-        .mermaid_theme
-        .clone()
-        .unwrap_or_else(|| if th.dark { "dark" } else { "default" }.to_string());
-    let key = hash_of((&body, &theme_name));
-    while let Ok((k, r)) = cx.st.mermaid_chan.rx.try_recv() {
-        cx.st.mermaid_pending.remove(&k);
-        cx.st.mermaid.insert(k, r);
-    }
-    if !cx.st.mermaid.contains_key(&key) {
-        if cx.st.mermaid.len() > 128 {
-            cx.st.mermaid.clear();
-        }
-        // export et wasm (pas de threads) : rendu synchrone ; sinon en tâche de fond
-        if cfg!(target_arch = "wasm32") || cx.st.export {
-            let r = render_mermaid(&body, &theme_name);
-            cx.st.mermaid.insert(key, r);
-        } else if cx.st.mermaid_pending.insert(key) {
-            let tx = cx.st.mermaid_chan.tx.clone();
-            let (c, theme, src) = (ctx.clone(), theme_name.clone(), body.clone());
-            std::thread::spawn(move || {
-                let _ = tx.send((key, render_mermaid(&src, &theme)));
-                c.request_repaint();
-            });
-        }
-    }
-    if cx.st.mermaid_pending.contains(&key) {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new("rendu du diagramme…").small().color(th.weak));
-        });
-        // on garde le dernier rendu valide pendant le calcul
-        if let Some(Rendered::Ok(bytes)) = cx
-            .st
-            .mermaid_ok
-            .get(&b.id)
-            .and_then(|k| cx.st.mermaid.get(k))
-        {
-            let k = cx.st.mermaid_ok[&b.id];
-            let img = egui::Image::from_bytes(
-                format!("bytes://mermaid-{k:x}.svg"),
-                egui::load::Bytes::Shared(bytes.clone()),
-            )
-            .max_width(ui.available_width())
-            .maintain_aspect_ratio(true);
-            add_image(
-                ui,
-                img,
-                ui.available_width(),
-                Color32::from_white_alpha(110),
-                cx.st.overflow_scroll,
-            );
-        }
-    }
-    match cx.st.mermaid.get(&key) {
-        Some(Rendered::Ok(bytes)) => {
-            cx.st.mermaid_ok.insert(b.id, key);
-            let img = egui::Image::from_bytes(
-                format!("bytes://mermaid-{key:x}.svg"),
-                egui::load::Bytes::Shared(bytes.clone()),
-            )
-            .max_width(ui.available_width())
-            .maintain_aspect_ratio(true);
-            add_image(
-                ui,
-                img,
-                ui.available_width(),
-                Color32::WHITE,
-                cx.st.overflow_scroll,
-            );
-        }
-        Some(Rendered::Err(msg)) => {
-            ui.label(
-                RichText::new(format!("Diagramme invalide : {msg}"))
-                    .color(Color32::from_rgb(230, 90, 90))
-                    .small(),
-            );
-            // on garde le dernier rendu valide sous l'erreur
-            if let Some(Rendered::Ok(bytes)) = cx
-                .st
-                .mermaid_ok
-                .get(&b.id)
-                .and_then(|k| cx.st.mermaid.get(k))
-            {
-                let k = cx.st.mermaid_ok[&b.id];
-                let img = egui::Image::from_bytes(
-                    format!("bytes://mermaid-{k:x}.svg"),
-                    egui::load::Bytes::Shared(bytes.clone()),
-                )
-                .max_width(ui.available_width())
-                .maintain_aspect_ratio(true);
-                add_image(
-                    ui,
-                    img,
-                    ui.available_width(),
-                    Color32::from_white_alpha(110),
-                    cx.st.overflow_scroll,
-                );
-            }
-        }
-        None => {}
-    }
-
-    // entrée par la navigation clavier = ouvre l'édition
-    if cx.st.pending_focus.is_some_and(|(id, _)| id == b.id) {
-        cx.st
-            .mermaid_editing
-            .insert(b.id, ctx.cumulative_frame_nr());
-    }
-    let editing = cx.st.mermaid_editing.get(&b.id).copied();
-    let focused = ctx.memory(|m| m.has_focus(widget_id(b.id)));
-    if let Some(since) = editing {
-        if !focused && ctx.cumulative_frame_nr() > since + 3 && cx.st.pending_focus.is_none() {
-            cx.st.mermaid_editing.remove(&b.id);
-        }
-    }
-    if cx.st.mermaid_editing.contains_key(&b.id) {
-        widgets::show_code(ui, cx.st, th, &**cx.hl, b, path, cx.ed);
-    } else if !cx.st.read_only && ui.small_button("éditer le diagramme").clicked() {
-        cx.st
-            .mermaid_editing
-            .insert(b.id, ctx.cumulative_frame_nr());
-        cx.st.pending_focus = Some((b.id, usize::MAX));
-    }
-}
 
 // ---------------------------------------------------------------- Variables
 
-/// Remplace `{nom}` et `{nom:défaut}` par la valeur du contexte. Retourne le texte et les variables introuvables.
-/// Les accolades qui ne ressemblent pas à une variable restent telles quelles.
-pub fn substitute(
-    s: &str,
-    vars: &std::collections::HashMap<String, String>,
-) -> (String, Vec<String>) {
-    let mut out = String::new();
-    let mut missing = vec![];
-    let mut rest = s;
-    while let Some(i) = rest.find('{') {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let Some(j) = after.find('}') else {
-            out.push_str(&rest[i..]);
-            return (out, missing);
-        };
-        let inner = &after[..j];
-        let (name, default) = match inner.split_once(':') {
-            Some((n, d)) => (n.trim(), Some(d)),
-            None => (inner.trim(), None),
-        };
-        let valid = !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
-        if !valid {
-            out.push('{');
-            rest = after;
-            continue;
-        }
-        let val = vars
-            .get(name)
-            .or_else(|| vars.get(&name.to_lowercase()))
-            .filter(|v| !v.is_empty());
-        match (val, default) {
-            (Some(v), _) => out.push_str(v),
-            (None, Some(d)) => out.push_str(d),
-            (None, None) => {
-                missing.push(name.to_string());
-                out.push_str(&rest[i..i + 2 + j]);
-            }
-        }
-        rest = &after[j + 1..];
-    }
-    out.push_str(rest);
-    (out, missing)
-}
 
 // ---------------------------------------------------------------- Include
 
@@ -415,14 +170,6 @@ pub fn embed_height(source: &str) -> crate::EmbedHeight {
     }
 }
 
-pub fn parse_include(source: &str) -> Option<(String, Option<String>)> {
-    let t = source.trim().strip_prefix("![[")?.strip_suffix("]]")?;
-    let t = t.split('|').next()?.trim();
-    match t.split_once('#') {
-        Some((n, s)) => Some((n.trim().to_string(), Some(s.trim().to_string()))),
-        None => Some((t.to_string(), None)),
-    }
-}
 
 /// Extrait d'un texte Markdown une section (`#titre`) ou un bloc (`^id`).
 pub fn extract(text: &str, what: &str) -> Option<String> {
@@ -503,202 +250,6 @@ pub fn shift_headings(text: &str, shift: usize) -> String {
     out
 }
 
-pub fn show_include(ui: &mut Ui, cx: &mut Cx, b: &Block, path: &[usize]) {
-    let th = cx.th;
-    let red = Color32::from_rgb(230, 90, 90);
-    if let Some((raw_name, raw_what)) = parse_include(&b.source) {
-        // `![[note#{parcours}]]` : variables du frontmatter / du contexte hérité
-        let (name, mut missing) = substitute(&raw_name, &cx.st.vars);
-        let what = raw_what.map(|w| {
-            let (w, m) = substitute(&w, &cx.st.vars);
-            missing.extend(m);
-            w
-        });
-        let key = format!("{name}#{}", what.clone().unwrap_or_default());
-        // format étendu (`.vues`, `.base`…) : le widget est fourni par l'hôte
-        if missing.is_empty() {
-            let ext = std::path::Path::new(&name)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            // une image `![[a.png]]`, `![[a.png|200]]`, `![[a.svg|200x100]]` (syntaxe d'Obsidian) : dessinée comme `![](a.png)`
-            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg") {
-                let (w, h) = embed_size(&b.source);
-                let uri = image_uri(&name, cx.st.base_dir.as_deref());
-                let room = ui.available_width();
-                // la source `![[a.png|200]]` apparaît au survol, comme celle d'une image `![](a.png)`
-                widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &format!("🖼 {name}"));
-                match ui.ctx().try_load_image(&uri, egui::SizeHint::default()) {
-                    Err(e) => {
-                        ui.label(
-                            RichText::new(format!("⚠ image non chargée ({name}) : {e}"))
-                                .small()
-                                .color(red),
-                        );
-                    }
-                    Ok(_) => {
-                        let img = egui::Image::new(uri).corner_radius(4.0).alt_text(name.clone());
-                        let img = match (w, h) {
-                            (Some(w), Some(h)) => img.fit_to_exact_size(egui::vec2(w.min(room), h)),
-                            (Some(w), None) => img.fit_to_exact_size(egui::vec2(w.min(room), 100_000.0)),
-                            _ => img.fit_to_original_size(1.0).max_size(egui::vec2(room, 560.0)),
-                        };
-                        ui.add(img);
-                    }
-                }
-                return;
-            }
-            if let Some(host) = cx
-                .st
-                .embed
-                .clone()
-                .filter(|h| !ext.is_empty() && h.handles(&ext))
-            {
-                egui::Frame::new()
-                    .stroke(egui::Stroke::new(1.0, th.weak.gamma_multiply(0.5)))
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        let title = format!(
-                            "⤷ {name}{}",
-                            what.as_ref().map(|w| format!(" › {w}")).unwrap_or_default()
-                        );
-                        widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &title);
-                        let dir = cx
-                            .st
-                            .doc_path
-                            .as_ref()
-                            .and_then(|p| p.parent())
-                            .or(cx.st.base_dir.as_deref());
-                        let p = std::path::Path::new(&name);
-                        let path = if p.is_absolute() {
-                            Some(p.to_path_buf())
-                        } else {
-                            dir.map(|d| d.join(p))
-                        }
-                        .map(|p| std::path::PathBuf::from(slash(&p)));
-                        let ectx = crate::EmbedCtx {
-                            target: &name,
-                            ext: &ext,
-                            section: what.as_deref(),
-                            document_path: cx.st.doc_path.as_deref(),
-                            path,
-                            frontmatter: &cx.st.fm_entries,
-                            vars: &cx.st.vars,
-                            read_only: cx.st.read_only,
-                            width: ui.available_width(),
-                            height: embed_height(&b.source),
-                            id: crate::gid(("mdembed", &key, b.id)),
-                        };
-                        host.show(ui, &ectx);
-                    });
-                return;
-            }
-        }
-        let text = if missing.is_empty() {
-            cx.st.resolver.as_ref().and_then(|r| r(&name))
-        } else {
-            None
-        };
-        egui::Frame::new()
-            .stroke(egui::Stroke::new(1.0, th.weak.gamma_multiply(0.5)))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                let title = format!(
-                    "⤷ {name}{}",
-                    what.as_ref().map(|w| format!(" › {w}")).unwrap_or_default()
-                );
-                widgets::show_title_source(ui, cx.st, th, b, path, cx.ed, "inclusion", &title);
-                if !missing.is_empty() {
-                    let list = missing
-                        .iter()
-                        .map(|v| format!("{{{v}}}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    ui.label(
-                        RichText::new(format!(
-                            "variable non définie : {list} (à renseigner dans les propriétés)"
-                        ))
-                        .small()
-                        .color(red),
-                    );
-                    return;
-                }
-                let Some(text) = text else {
-                    ui.label(
-                        RichText::new(format!("note introuvable : {name}"))
-                            .small()
-                            .color(th.weak),
-                    );
-                    return;
-                };
-                // ni le front matter ni les propriétés d'une note incluse : seulement son corps
-                let text = md_core::frontmatter::split(&text).1.to_string();
-                let content = match &what {
-                    Some(w) => match extract(&text, w) {
-                        Some(c) => c,
-                        None => {
-                            ui.label(
-                                RichText::new(format!("(aucun contenu pour « {w} »)"))
-                                    .small()
-                                    .color(th.weak),
-                            );
-                            return;
-                        }
-                    },
-                    None => text,
-                };
-                // la note incluse se range sous le titre qui précède l'inclusion : ses titres sont décalés d'autant et sa
-                // numérotation continue celle de la note
-                let before: Vec<_> = cx.st.outline.iter().filter(|e| path.first().is_some_and(|p| e.block < *p)).cloned().collect();
-                let numbering = md_core::NumberingState::after(&before, &cx.st.numbering_start);
-                let content = shift_headings(&content, numbering.level());
-                let cyclic = cx.st.include_stack.contains(&key) || cx.st.include_stack.len() >= 3;
-                if cyclic {
-                    ui.label(
-                        RichText::new("(inclusion circulaire ou trop profonde)")
-                            .color(red)
-                            .small(),
-                    );
-                    return;
-                }
-                let stack = {
-                    let mut s = cx.st.include_stack.clone();
-                    s.push(key.clone());
-                    s
-                };
-                let hl = cx.hl.clone();
-                let sub = cx.st.subs.entry(key.clone()).or_insert_with(|| {
-                    let mut e = MarkdownEditor::with_highlighter(&content, hl);
-                    e.st.read_only = true;
-                    Box::new(e)
-                });
-                if sub.to_markdown() != content {
-                    sub.set_markdown(&content);
-                    sub.st.read_only = true;
-                }
-                sub.st.include_stack = stack;
-                sub.st.heading_numbers = cx.st.heading_numbers;
-                sub.st.numbering_start = numbering;
-                sub.st.resolver = cx.st.resolver.clone();
-                sub.st.base_dir = cx.st.base_dir.clone();
-                // le contexte (variables) est hérité par la note incluse
-                sub.st.is_sub = true;
-                sub.st.overflow_scroll = cx.st.overflow_scroll;
-                sub.st.embed = cx.st.embed.clone();
-                sub.st.doc_path = cx.st.doc_path.clone();
-                sub.st.inherited_vars = cx.st.vars.clone();
-                sub.render_embedded(ui);
-                if let Some(l) = sub.st.link_clicked.take() {
-                    cx.st.link_clicked = Some(l);
-                }
-            });
-    } else {
-        widgets::show_raw(ui, cx.st, th, b, path, cx.ed, "inclusion");
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -728,22 +279,6 @@ mod tests {
         assert_eq!(embed_height("![[a.vues|une légende]]"), Default);
     }
 
-    #[test]
-    fn image_parse() {
-        assert_eq!(
-            parse_image("![logo](a/b.png)\n"),
-            Some(("logo".into(), "a/b.png".into()))
-        );
-        assert_eq!(
-            parse_image("![](x.png \"titre\")"),
-            Some(("".into(), "x.png".into()))
-        );
-        assert_eq!(
-            parse_image("![a](<un chemin/x y.png>)"),
-            Some(("a".into(), "un chemin/x y.png".into()))
-        );
-        assert!(parse_image("texte").is_none());
-    }
 
     #[test]
     fn uris() {
@@ -759,12 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn include_parse_and_extract() {
-        assert_eq!(parse_include("![[note]]"), Some(("note".into(), None)));
-        assert_eq!(
-            parse_include("![[note#Titre|alias]]"),
-            Some(("note".into(), Some("Titre".into())))
-        );
+    fn extract_sections_and_blocks() {
         let t = "# A\nx\n## B\ny\n```\n# pas un titre\n```\n## C\nz\n# D\nw\n";
         assert_eq!(
             extract(t, "B").unwrap(),
@@ -779,26 +309,6 @@ mod tests {
         assert_eq!(extract(b, "^abc").unwrap(), "para deux\n");
     }
 
-    #[test]
-    fn variables() {
-        let v: std::collections::HashMap<String, String> =
-            [("parcours".to_string(), "expert".to_string())].into();
-        assert_eq!(
-            substitute("note#{parcours}", &v),
-            ("note#expert".into(), vec![])
-        );
-        assert_eq!(substitute("a-{parcours}-b", &v).0, "a-expert-b");
-        assert_eq!(substitute("x#{niveau:débutant}", &v).0, "x#débutant");
-        assert_eq!(
-            substitute("x#{niveau}", &v),
-            ("x#{niveau}".into(), vec!["niveau".to_string()])
-        );
-        assert_eq!(
-            substitute("pas {une variable} ni {", &v),
-            ("pas {une variable} ni {".into(), vec![])
-        );
-        assert_eq!(substitute("{}", &v).0, "{}");
-    }
 
     #[cfg(feature = "mermaid")]
     #[test]

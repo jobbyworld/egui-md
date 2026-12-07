@@ -23,7 +23,7 @@ pub struct WidgetState {
     mermaid: HashMap<u64, Rendered>,
     pending: HashSet<u64>,
     chan: MermaidChan,
-    subs: HashMap<String, super::LiveEditor>,
+    subs: HashMap<String, super::MarkdownEditor>,
     /// rendu statique : titres et liens des notes incluses (ordonnée écran du haut de l'inclusion)
     pub collected: Vec<(f32, crate::StaticLayout)>,
 }
@@ -378,9 +378,9 @@ fn embed(ui: &mut Ui, ws: &mut WidgetState, env: &Env, target: &str, src: &str, 
                 let ns = env.numbering.clone().unwrap_or_default();
                 let body = shift_headings(&body, ns.level());
                 // un éditeur par emplacement (une même note incluse deux fois n'a pas la même numérotation)
-                let sub = ws.subs.entry(format!("{target}#{id:?}")).or_insert_with(|| super::LiveEditor::new(""));
+                let sub = ws.subs.entry(format!("{target}#{id:?}")).or_insert_with(|| super::MarkdownEditor::new(""));
                 if sub.text() != body {
-                    *sub = super::LiveEditor::new(&body);
+                    *sub = super::MarkdownEditor::new(&body);
                 }
                 sub.set_heading_numbers(env.heading_numbers);
                 sub.set_numbering_start(ns);

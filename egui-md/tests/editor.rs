@@ -2,20 +2,20 @@
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
-use egui_md::live::LiveEditor;
+use egui_md::MarkdownEditor;
 
-fn harness(md: &str) -> Harness<'static, LiveEditor> {
+fn harness(md: &str) -> Harness<'static, MarkdownEditor> {
     let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
-        |ui, ed: &mut LiveEditor| {
+        |ui, ed: &mut MarkdownEditor| {
             ed.show(ui);
         },
-        LiveEditor::new(md),
+        MarkdownEditor::new(md),
     );
     h.run();
     h
 }
 
-fn click(h: &mut Harness<'_, LiveEditor>, pos: Pos2) {
+fn click(h: &mut Harness<'_, MarkdownEditor>, pos: Pos2) {
     h.event(Event::PointerMoved(pos));
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run();
@@ -23,18 +23,18 @@ fn click(h: &mut Harness<'_, LiveEditor>, pos: Pos2) {
     h.run();
 }
 
-fn key(h: &mut Harness<'_, LiveEditor>, k: Key, m: Modifiers) {
+fn key(h: &mut Harness<'_, MarkdownEditor>, k: Key, m: Modifiers) {
     h.key_press_modifiers(m, k);
     h.run();
 }
 
-fn type_text(h: &mut Harness<'_, LiveEditor>, s: &str) {
+fn type_text(h: &mut Harness<'_, MarkdownEditor>, s: &str) {
     h.event(Event::Text(s.into()));
     h.run();
 }
 
 /// Focus + caret au début du document (clic en haut à gauche, puis Cmd+↑).
-fn focus_start(h: &mut Harness<'_, LiveEditor>) {
+fn focus_start(h: &mut Harness<'_, MarkdownEditor>) {
     click(h, Pos2::new(300.0, 14.0));
     key(h, Key::ArrowUp, Modifiers::COMMAND);
 }
@@ -195,7 +195,7 @@ fn undo_steps_follow_typing_groups() {
     assert_eq!(h.state().text(), "- a\n");
 }
 
-/// Mesure (release) : `cargo test -p egui-md --release --test live -- --ignored --nocapture`
+/// Mesure (release) : `cargo test -p egui-md --release --test editor -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn perf_large_document() {
@@ -241,12 +241,12 @@ impl egui_md::WikiHost for Exists {
 }
 
 struct S {
-    ed: LiveEditor,
+    ed: MarkdownEditor,
     link: Option<String>,
     wiki: Option<String>,
 }
 
-fn harness2(ed: LiveEditor) -> Harness<'static, S> {
+fn harness2(ed: MarkdownEditor) -> Harness<'static, S> {
     let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
         |ui, s: &mut S| {
             let o = s.ed.show(ui);
@@ -273,7 +273,7 @@ fn click2(h: &mut Harness<'_, S>, pos: Pos2, m: Modifiers) {
 
 #[test]
 fn plain_link_click_follows_links() {
-    let mut ed = LiveEditor::new("[lien](https://x.y) et du texte\n");
+    let mut ed = MarkdownEditor::new("[lien](https://x.y) et du texte\n");
     ed.set_plain_link_click(true);
     let mut h = harness2(ed);
     click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
@@ -282,7 +282,7 @@ fn plain_link_click_follows_links() {
 
 #[test]
 fn cmd_click_follows_a_wikilink_plain_click_edits() {
-    let mut ed = LiveEditor::new("[[note#sec|alias]] suite\n");
+    let mut ed = MarkdownEditor::new("[[note#sec|alias]] suite\n");
     ed.set_wikilink_host(Exists("note#sec"));
     let mut h = harness2(ed);
     click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
@@ -298,12 +298,12 @@ const DOC: &str = "# Intro\n\nVoir [le site](https://ex.com) et ==important==.\n
 #[test]
 fn static_render_returns_headings_and_links() {
     let mut h = Harness::builder().with_size(Vec2::new(600.0, 500.0)).allow_missing_glyphs().build_ui_state(
-        |ui, s: &mut (LiveEditor, Option<egui_md::StaticLayout>)| {
+        |ui, s: &mut (MarkdownEditor, Option<egui_md::StaticLayout>)| {
             s.1 = Some(s.0.show_static(ui));
         },
         (
             {
-                let mut e = LiveEditor::new(DOC);
+                let mut e = MarkdownEditor::new(DOC);
                 e.set_heading_numbers(true);
                 e
             },
@@ -338,8 +338,8 @@ fn alt_arrows_move_the_selected_lines() {
 
 const WIDGETS: &str = "## Widgets\n\n> [!warning] Attention\n> Un callout avec du **gras**.\n\n> [!tip]-\n> replié\n\n| Colonne | Valeur |\n|:--|--:|\n| **a** | 1 |\n| `b` | 22 |\n\n```rust\nfn main() { let x = 1; }\n```\n\n![[incluse#Partie]]\n\nfin\n";
 
-fn widgets_editor() -> LiveEditor {
-    let mut e = LiveEditor::new(WIDGETS);
+fn widgets_editor() -> MarkdownEditor {
+    let mut e = MarkdownEditor::new(WIDGETS);
     e.set_include_resolver(|n| (n == "incluse").then(|| "# Titre\n\n## Partie\n\nTexte **inclus**.\n\n## Autre\n\nnon\n".to_string()));
     e
 }
@@ -349,7 +349,7 @@ fn widgets_editor() -> LiveEditor {
 #[test]
 fn snapshot_static_widgets() {
     let mut h = Harness::builder().with_size(Vec2::new(600.0, 560.0)).allow_missing_glyphs().build_ui_state(
-        |ui, e: &mut LiveEditor| {
+        |ui, e: &mut MarkdownEditor| {
             e.show_static(ui);
         },
         widgets_editor(),
@@ -425,11 +425,11 @@ fn the_cursor_is_a_hand_over_a_checkbox() {
 /// Note incluse sous un titre : titres décalés, numérotation continuée, titres remontés dans le rendu statique.
 #[test]
 fn included_notes_continue_the_numbering() {
-    let mut e = LiveEditor::new("# Un\n\n## Deux\n\n![[inc]]\n\n## Trois\n");
+    let mut e = MarkdownEditor::new("# Un\n\n## Deux\n\n![[inc]]\n\n## Trois\n");
     e.set_heading_numbers(true);
     e.set_include_resolver(|n| (n == "inc").then(|| "# A\n\ntexte\n\n## B\n".to_string()));
     let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
-        |ui, s: &mut (LiveEditor, Option<egui_md::StaticLayout>)| {
+        |ui, s: &mut (MarkdownEditor, Option<egui_md::StaticLayout>)| {
             s.1 = Some(s.0.show_static(ui));
         },
         (e, None),
@@ -464,10 +464,10 @@ fn the_property_panel_writes_into_the_frontmatter() {
 #[test]
 fn frontmatter_hidden_in_static_render_and_revealed_by_the_caret() {
     let mut h = Harness::builder().with_size(Vec2::new(600.0, 300.0)).allow_missing_glyphs().build_ui_state(
-        |ui, s: &mut (LiveEditor, f32)| {
+        |ui, s: &mut (MarkdownEditor, f32)| {
             s.1 = s.0.show_static(ui).height;
         },
-        (LiveEditor::new(NOTE), 0.0),
+        (MarkdownEditor::new(NOTE), 0.0),
     );
     h.run();
     h.run();
@@ -498,7 +498,7 @@ impl egui_md::WikiHost for Notes {
 
 #[test]
 fn wiki_completion_inserts_the_target() {
-    let mut ed = LiveEditor::new("voir \n");
+    let mut ed = MarkdownEditor::new("voir \n");
     ed.set_wikilink_host(Notes);
     let mut h = harness(ed.text());
     h.state_mut().set_wikilink_host(Notes);
