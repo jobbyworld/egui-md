@@ -499,6 +499,18 @@ impl Layout {
         self.built(i).links.iter().find(|l| l.0.start <= b && b < l.0.end).map(|l| (l.1.clone(), l.2))
     }
 
+    /// Lien sous le point `p` (relatif au widget), seulement si le point est sur le texte : à droite de la fin d'une
+    /// ligne, un clic place le caret (au bout du lien) au lieu de le suivre.
+    pub fn link_under(&self, p: Vec2) -> Option<(String, bool)> {
+        let i = self.line_at_y(p.y);
+        let rel = (p - self.origin(i)).to_pos2();
+        let g = self.galley(i);
+        if !g.rows.iter().any(|r| r.rect().expand2(Vec2::new(1.0, 0.0)).contains(rel)) {
+            return None;
+        }
+        self.link_at(self.src_at(p))
+    }
+
     /// Octet source sous le point `p` (relatif au widget).
     pub fn src_at(&self, p: Vec2) -> usize {
         let i = self.line_at_y(p.y);

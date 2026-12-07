@@ -144,7 +144,7 @@ impl MarkdownEditor {
             caches: Default::default(),
             st: None,
             lay: None,
-            plain_link_click: false,
+            plain_link_click: true,
             opts: Opts { hl: Some(shared_highlighter()), ..Default::default() },
             ws: WidgetState::default(),
             base_dir: None,
@@ -446,7 +446,7 @@ impl MarkdownEditor {
         self.vars.insert(name.to_string(), value.to_string());
     }
 
-    /// Un clic simple suit les liens (sinon Cmd/Ctrl+clic ; le clic simple place le caret).
+    /// Un clic simple suit les liens (défaut) ; `false` : Cmd/Ctrl+clic, et le clic simple place le caret.
     pub fn set_plain_link_click(&mut self, on: bool) {
         self.plain_link_click = on;
     }
@@ -624,7 +624,7 @@ impl MarkdownEditor {
             Some(p) if !self.opts.source && !editing_here(p) => table_link(&lay, p - origin, &th, ui),
             _ => None,
         };
-        let hover_link = cell_link.clone().or_else(|| resp.hover_pos().and_then(|p| lay.link_at(lay.src_at((p - origin).to_vec2()))));
+        let hover_link = cell_link.clone().or_else(|| resp.hover_pos().and_then(|p| lay.link_under((p - origin).to_vec2())));
         if resp.hovered() {
             // main : lien suivable, ou case à cocher cliquable
             let over_task = !self.opts.source && resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
@@ -646,7 +646,7 @@ impl MarkdownEditor {
         // la cellule visée : à l'appui on ne fait rien (le caret n'entre pas dans la table), l'édition
         // commence au relâchement (un clic terminé hors du champ lui retirerait le focus)
         let over_table = match pointer {
-            Some(p) if resp.hovered() && !in_table && !shift && !follow && cell_link.is_none() && !self.opts.source => table_hit(&lay, p - origin, &th, ui),
+            Some(p) if resp.hovered() && !in_table && !shift && !cmd && cell_link.is_none() && !self.opts.source => table_hit(&lay, p - origin, &th, ui),
             _ => None,
         };
         let table_target = if resp.clicked() { over_table.clone() } else { None };

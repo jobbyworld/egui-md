@@ -283,6 +283,7 @@ fn plain_link_click_follows_links() {
 #[test]
 fn cmd_click_follows_a_wikilink_plain_click_edits() {
     let mut ed = MarkdownEditor::new("[[note#sec|alias]] suite\n");
+    ed.set_plain_link_click(false);
     ed.set_wikilink_host(Exists("note#sec"));
     let mut h = harness2(ed);
     click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
@@ -685,4 +686,19 @@ fn toc_markers_render_the_outline_and_a_click_jumps() {
     use egui_kittest::kittest::Queryable;
     let n = h.query_all_by_label("Deux").count();
     assert!(n >= 4, "{n}");
+}
+
+#[test]
+fn click_past_the_end_of_a_line_does_not_follow_its_link() {
+    let mut h = harness2(MarkdownEditor::new("- texte [[00-index|retour]]\n- suite\n"));
+    // sur le lien : suivi
+    let mut hit = false;
+    for x in (20..200).step_by(6) {
+        click2(&mut h, Pos2::new(x as f32, 14.0), Modifiers::NONE);
+        hit |= h.state_mut().wiki.take().is_some();
+    }
+    assert!(hit);
+    // loin à droite de la ligne : pas de lien, le caret se place
+    click2(&mut h, Pos2::new(560.0, 14.0), Modifiers::NONE);
+    assert!(h.state().wiki.is_none());
 }

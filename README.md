@@ -53,7 +53,7 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 | `set_max_width`, `set_default_width`, `set_align`, `set_wide_blocks` | colonne de contenu |
 | `set_overflow`, `set_table_overflow`, `set_max_image_width`, `set_mermaid_theme` | débordement et rendu des widgets |
 | `folded_headings` / `set_folded_headings`, `heading_count`, `toc_items`, `scroll_to_heading` | plan et sections repliées |
-| `set_plain_link_click`, `set_slash_menu`, `set_emoji_completion` | options |
+| `set_plain_link_click` (défaut : clic simple), `set_slash_menu`, `set_emoji_completion` | options |
 
 ## Features Cargo (`egui-md`)
 
