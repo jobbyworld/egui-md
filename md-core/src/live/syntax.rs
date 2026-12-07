@@ -205,6 +205,8 @@ pub enum LineKind {
     Blank,
     /// ligne d'un bloc de code (n° du bloc, ligne de fence ```` ``` ````)
     Code { block: usize, fence: bool },
+    /// ligne du frontmatter YAML (`---` … `---` en tête du texte)
+    Front,
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +249,8 @@ pub struct Structure {
     pub paras: Vec<Range<usize>>,
     /// blocs rendus par un widget (image, Mermaid, table, inclusion, callout, code)
     pub widgets: Vec<Widget>,
+    /// état de la numérotation au début du texte
+    pub numbering_start: crate::NumberingState,
 }
 
 /// Bloc rendu par un widget à la place de ses lignes source (quand la sélection ne le touche pas).
@@ -273,21 +277,37 @@ pub enum WidgetKind {
     Table,
     /// callout `> [!type]± titre` et ses lignes de citation
     Callout { ty: String, fold: Option<char>, title: String },
+    /// frontmatter YAML (panneau de propriétés)
+    Frontmatter,
 }
 
 impl Structure {
     pub fn new(text: &str) -> Self {
-        let mut st = Structure::default();
+        Self::with_numbering(text, &crate::NumberingState::default())
+    }
+
+    /// Comme [`Structure::new`], la numérotation des titres continuant `start` (note incluse sous un titre).
+    pub fn with_numbering(text: &str, start: &crate::NumberingState) -> Self {
+        let mut st = Structure { numbering_start: start.clone(), ..Default::default() };
         let mut nb = Numberer::default();
-        let mut open_h: Vec<u8> = vec![];
-        let mut counters = [0u32; 7];
+        let mut open_h: Vec<u8> = start.open.clone();
+        let mut counters = start.counters;
         let mut open: Option<(char, usize)> = None;
         let mut start = 0;
         let mut para_start: Option<usize> = None;
+        // frontmatter : de la 1re ligne `---` à la ligne `---` / `...` qui le ferme
+        let front_last = text.split('\n').next().filter(|l| l.trim_end() == "---").and_then(|_| {
+            text.split('\n').enumerate().skip(1).find(|(_, l)| matches!(l.trim_end(), "---" | "...")).map(|(i, _)| i)
+        });
         for (i, line) in text.split('\n').enumerate() {
             let end = start + line.len();
             let kind;
             let mut cls = LineCls::default();
+            if front_last.is_some_and(|f| i <= f) {
+                st.lines.push(LineInfo { start, end, cls, kind: LineKind::Front, num: None, para: None, heading_no: None, widget: None });
+                start = end + 1;
+                continue;
+            }
             match (open, fence(line)) {
                 (None, Some(f)) => {
                     open = Some(f);
@@ -358,6 +378,35 @@ impl Structure {
         st
     }
 
+    /// État de la numérotation juste avant la ligne `i` : une note incluse à cet endroit se range sous le
+    /// dernier titre ouvert et continue sa numérotation.
+    pub fn numbering_before(&self, i: usize) -> crate::NumberingState {
+        let mut ns = self.numbering_start.clone();
+        let mut last = None;
+        for l in &self.lines[..i.min(self.lines.len())] {
+            if let LineKind::Heading(h) = l.kind {
+                while ns.open.last().is_some_and(|x| *x >= h) {
+                    ns.open.pop();
+                }
+                ns.open.push(h);
+                ns.count += 1;
+                last = l.heading_no.as_deref();
+            }
+        }
+        if let Some(no) = last {
+            ns.counters = [0; 7];
+            for (k, n) in no.split('.').enumerate().take(7) {
+                ns.counters[k] = n.parse().unwrap_or(0);
+            }
+        }
+        ns
+    }
+
+    /// État de la numérotation à la fin du texte.
+    pub fn numbering_end(&self) -> crate::NumberingState {
+        self.numbering_before(self.lines.len())
+    }
+
     /// Indice de la ligne contenant l'octet `b`.
     pub fn line_of(&self, b: usize) -> usize {
         self.lines.partition_point(|l| l.start <= b).saturating_sub(1)
@@ -388,6 +437,11 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
     let mut out = vec![];
     let span = |a: usize, b: usize| lines[a].start..lines[b - 1].end;
     let mut i = 0;
+    let nf = lines.iter().take_while(|l| l.kind == LineKind::Front).count();
+    if nf > 0 {
+        out.push(Widget { lines: 0..nf, range: span(0, nf), kind: WidgetKind::Frontmatter });
+        i = nf;
+    }
     while i < lines.len() {
         let l = &lines[i];
         let lt = &text[l.start..l.end];
@@ -695,6 +749,12 @@ mod tests {
         let st2 = Structure::new("## a\n### b\n### c\n## d\n# e\n## f");
         let nos: Vec<_> = st2.lines.iter().map(|l| l.heading_no.clone().unwrap_or_default()).collect();
         assert_eq!(nos, ["1", "1.1", "1.2", "2", "3", "3.1"]);
+        // une note incluse après « 3.1 » : ses titres (décalés d'un niveau sous le « ## ») continuent en 3.1.x
+        let ns = st2.numbering_before(5);
+        assert_eq!(ns.level(), 1);
+        let inc = Structure::with_numbering("## x\n### y\n## z", &ns);
+        let nos: Vec<_> = inc.lines.iter().map(|l| l.heading_no.clone().unwrap_or_default()).collect();
+        assert_eq!(nos, ["3.1", "3.1.1", "3.2"]);
         // « - [ ] » : préfixe de gouttière
         let st = Structure::new("- [ ] a");
         assert_eq!(st.clamp_gutter(2), 6);
@@ -719,6 +779,12 @@ mod tests {
         assert_eq!(st.lines[6].widget, Some(2));
         assert_eq!(st.lines[8].widget, None);
         assert_eq!(&t[st.widgets[1].range.clone()], "```mermaid\ngraph TD\n```");
+        // frontmatter
+        let st3 = Structure::new("---\ntitre: X\ntags: [a]\n---\n# T\n---\n");
+        assert_eq!(st3.widgets[0].kind, WidgetKind::Frontmatter);
+        assert_eq!(st3.widgets[0].lines, 0..4);
+        assert_eq!(st3.lines[4].kind, LineKind::Heading(1));
+        assert_eq!(st3.lines[5].kind, LineKind::Rule);
         // une image au milieu d'un texte n'est pas un bloc
         assert!(Structure::new("voir ![a](b.png) ici").widgets.is_empty());
     }

@@ -143,8 +143,13 @@ module séparé), pour ne jamais casser la démo.
   Tab sur la dernière cellule ajoute une ligne ; clic droit : insérer / supprimer lignes et colonnes,
   alignement ; la table est réécrite en forme normalisée, frappes rapprochées = un pas d'annulation).
   Curseur « main » au survol des cases à cocher et des liens suivables.
-  Reste : repli des callouts au clic, décalage des titres et
-  numérotation continue dans les inclusions, frontmatter (panneau de propriétés), images collées.
+  **Inclusions numérotées** : titres de la note incluse décalés sous le dernier titre ouvert, numérotation
+  continuée (`set_numbering_start` / `numbering_end`, `Structure::numbering_before`), titres et liens des
+  inclusions remontés dans `show_static` (signets du PDF). **Frontmatter** : bloc `---…---` en tête
+  rendu par le panneau « Propriétés » (cœur `props::panel` partagé avec l'ancien éditeur, `PropertyHost`,
+  `set_property_types`), chaque modification réécrit ses seules lignes ; caret dedans (Cmd+↑, ↑) : source
+  YAML ; masqué dans `show_static`.
+  Reste : repli des callouts au clic, images collées, variables `{nom}` du frontmatter dans les inclusions.
 
 **TODO**
 - Liens wiki dans Mermaid : `[[note#section|libellé]]` dans un nœud (ex. `A["[[Note]]"]` ou syntaxe

@@ -28,7 +28,8 @@ use table_edit::{Outcome, TableEdit};
 use widgets::{Env, WidgetState};
 
 use crate::theme::Theme;
-use crate::{EmbedHost, IncludeResolver, StaticHeading, StaticLayout, StaticLink};
+use crate::{EmbedHost, IncludeResolver, PropType, PropertyHost, StaticHeading, StaticLayout, StaticLink, TypeMap};
+use md_core::live::Change;
 
 pub use md_core::live as model;
 
@@ -72,6 +73,13 @@ pub struct LiveEditor {
     table_rect: Option<Rect>,
     /// id du widget (pour lui rendre le focus en sortant d'une table)
     widget_id: Option<Id>,
+    /// numérotation des titres au début du texte (note incluse sous un titre)
+    numbering_start: md_core::NumberingState,
+    /// panneau des propriétés : hôte, repli, dernière erreur, rectangle (écran) à la dernière frame
+    props: Option<Rc<dyn PropertyHost>>,
+    fm_open: bool,
+    fm_error: Option<String>,
+    fm_rect: Option<Rect>,
 }
 
 /// Contexte de mise en page d'une frame.
@@ -105,7 +113,36 @@ impl LiveEditor {
             table_edit: None,
             table_rect: None,
             widget_id: None,
+            numbering_start: Default::default(),
+            props: None,
+            fm_open: true,
+            fm_error: None,
+            fm_rect: None,
         }
+    }
+
+    /// Types, éditeurs et format des propriétés du frontmatter (voir [`PropertyHost`]).
+    pub fn set_property_host(&mut self, host: impl PropertyHost + 'static) {
+        self.props = Some(Rc::new(host));
+    }
+
+    /// Types des propriétés (sans hôte complet).
+    pub fn set_property_types(&mut self, types: std::collections::HashMap<String, PropType>) {
+        self.props = Some(Rc::new(TypeMap(types)));
+    }
+
+    /// La numérotation des titres continue `start` (texte inclus sous un titre d'un autre document).
+    pub fn set_numbering_start(&mut self, start: md_core::NumberingState) {
+        if start != self.numbering_start {
+            self.numbering_start = start;
+            self.st = None;
+            self.lay = None;
+        }
+    }
+
+    /// État de la numérotation à la fin du texte (pour numéroter ce qui suit).
+    pub fn numbering_end(&mut self) -> md_core::NumberingState {
+        self.structure().numbering_end()
     }
 
     /// Dossier des chemins relatifs (images).
@@ -177,7 +214,7 @@ impl LiveEditor {
         let v = self.doc.version;
         if self.st.as_ref().is_none_or(|s| s.0 != v) {
             self.caches.borrow_mut().inline.collect();
-            self.st = Some((v, Rc::new(Structure::new(&self.doc.text)), Rc::from(self.doc.text.as_str())));
+            self.st = Some((v, Rc::new(Structure::with_numbering(&self.doc.text, &self.numbering_start)), Rc::from(self.doc.text.as_str())));
         }
         let s = self.st.as_ref().unwrap();
         (s.1.clone(), s.2.clone())
@@ -258,7 +295,7 @@ impl LiveEditor {
         let shift = ui.input(|i| i.modifiers.shift);
         let pressed = ui.input(|i| i.pointer.primary_pressed());
         // clic dans une table affichée : édition de la cellule (le focus va au champ de la cellule)
-        let in_table = pointer.is_some_and(|p| self.table_rect.is_some_and(|r| r.contains(p)));
+        let in_table = pointer.is_some_and(|p| self.table_rect.is_some_and(|r| r.contains(p)) || self.fm_rect.is_some_and(|r| r.contains(p)));
         // la cellule visée : à l'appui on ne fait rien (le caret n'entre pas dans la table), l'édition
         // commence au relâchement (un clic terminé hors du champ lui retirerait le focus)
         let over_table = match pointer {
@@ -387,6 +424,7 @@ impl LiveEditor {
         }
 
         self.table_rect = None;
+        self.fm_rect = None;
         let first = kl.1.line_at_y(clip.min.y - origin.y);
         let last = kl.1.line_at_y(clip.max.y - origin.y);
         let dirty = self.paint(ui, &kl.1, rect, &th, first..=last, focused, moved);
@@ -415,12 +453,13 @@ impl LiveEditor {
             width,
             th: &th,
             caches: self.caches.clone(),
-            opts: self.opts.clone(),
+            opts: layout::Opts { hide_frontmatter: true, ..self.opts.clone() },
         });
         lay.prepare(0.0..f32::INFINITY);
         let (rect, _) = ui.allocate_exact_size(vec2(width, lay.height), Sense::hover());
         let n = lay.views.len();
         self.exporting = true;
+        self.ws.collected.clear();
         let dirty = self.paint(ui, &lay, rect, &th, 0..=n - 1, false, false);
         self.exporting = false;
         if dirty {
@@ -448,6 +487,14 @@ impl LiveEditor {
                 }
             }
         }
+        // titres et liens des notes incluses (signets et liens du PDF)
+        for (top, sl) in self.ws.collected.drain(..) {
+            for h in sl.headings {
+                out.headings.push(StaticHeading { y: top + h.y - rect.min.y, ..h });
+            }
+            out.links.extend(sl.links);
+        }
+        out.headings.sort_by(|a, b| a.y.total_cmp(&b.y));
         out
     }
 
@@ -479,11 +526,37 @@ impl LiveEditor {
                     read_only: self.read_only,
                     sync: self.exporting,
                     heading_numbers: self.opts.heading_numbers,
+                    numbering: matches!(w.kind, WidgetKind::Embed { .. }).then(|| lay.st.numbering_before(w.lines.start)),
                 };
                 let wr = wr.translate(origin);
                 let id = egui::Id::new(("live_widget", self.id_salt, k));
                 let editing = self.table_edit.as_ref().is_some_and(|t| t.start == w.range.start) && v.role == Role::WidgetTop(k);
-                let h = if editing {
+                let h = if w.kind == WidgetKind::Frontmatter && v.role == Role::WidgetTop(k) {
+                    // panneau des propriétés : chaque modification réécrit le frontmatter (ses lignes seules)
+                    let end = (w.range.end + 1).min(lay.text.len());
+                    let src = lay.text[w.range.start..end].to_string();
+                    let host: Rc<dyn PropertyHost> = self.props.clone().unwrap_or_else(|| Rc::new(TypeMap::default()));
+                    let (ro, mut open, mut err) = (self.read_only, self.fm_open, self.fm_error.take());
+                    let r = ui.scope_builder(egui::UiBuilder::new().max_rect(wr).id_salt(id), |ui| {
+                        crate::props::panel(
+                            ui,
+                            crate::props::Panel { th, read_only: ro, host, id, open: &mut open, raw: None, error: &mut err },
+                            &src,
+                            &mut |_| {},
+                        )
+                    });
+                    self.fm_open = open;
+                    self.fm_error = err;
+                    self.fm_rect = Some(r.response.rect);
+                    if let Some(new) = r.inner
+                        && new != src
+                    {
+                        let now = ui.input(|i| i.time);
+                        self.doc.apply(vec![Change::new(w.range.start..end, new)], None, EditKind::Block, now);
+                        dirty = true;
+                    }
+                    r.response.rect.height()
+                } else if editing {
                     let src = lay.text[w.range.clone()].to_string();
                     let mut te = self.table_edit.take().unwrap();
                     let r = ui.scope_builder(egui::UiBuilder::new().max_rect(wr).id_salt(id), |ui| table_edit::show(ui, th, &src, &mut te, id));

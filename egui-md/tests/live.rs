@@ -418,3 +418,64 @@ fn the_cursor_is_a_hand_over_a_checkbox() {
     h.run();
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Text);
 }
+
+/// Note incluse sous un titre : titres décalés, numérotation continuée, titres remontés dans le rendu statique.
+#[test]
+fn included_notes_continue_the_numbering() {
+    let mut e = LiveEditor::new("# Un\n\n## Deux\n\n![[inc]]\n\n## Trois\n");
+    e.set_heading_numbers(true);
+    e.set_include_resolver(|n| (n == "inc").then(|| "# A\n\ntexte\n\n## B\n".to_string()));
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut (LiveEditor, Option<egui_md::StaticLayout>)| {
+            s.1 = Some(s.0.show_static(ui));
+        },
+        (e, None),
+    );
+    h.run();
+    h.run();
+    let st = h.state().1.clone().unwrap();
+    let hs: Vec<_> = st.headings.iter().map(|x| (x.level, x.text.as_str())).collect();
+    assert_eq!(hs, [(1, "Un"), (2, "Deux"), (3, "A"), (4, "B"), (2, "Trois")]);
+    h.snapshot("live_include_numbering");
+}
+
+const NOTE: &str = "---\ntitre: Mon titre\nnote: 3\n---\n\nCorps de la note.\n";
+
+/// Le panneau des propriétés écrit dans le frontmatter, et seulement dans ses lignes.
+#[test]
+fn the_property_panel_writes_into_the_frontmatter() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(NOTE);
+    h.run();
+    h.get_by_label("Valeur de la propriété").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.get_by_label("Valeur de la propriété").type_text("Autre titre");
+    h.run();
+    h.run();
+    assert_eq!(h.state().text(), "---\ntitre: Autre titre\nnote: 3\n---\n\nCorps de la note.\n");
+}
+
+/// Rendu statique (PDF) : le frontmatter n'apparaît pas ; flèche ↑ depuis le corps : la source YAML réapparaît.
+#[test]
+fn frontmatter_hidden_in_static_render_and_revealed_by_the_caret() {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 300.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut (LiveEditor, f32)| {
+            s.1 = s.0.show_static(ui).height;
+        },
+        (LiveEditor::new(NOTE), 0.0),
+    );
+    h.run();
+    h.run();
+    assert!(h.state().1 < 60.0, "hauteur {}", h.state().1);
+
+    // corps assez long pour cliquer dedans, sous le panneau
+    let long = format!("{NOTE}{}", "ligne\n".repeat(30));
+    let mut h = harness(&long);
+    click(&mut h, Pos2::new(300.0, 400.0));
+    key(&mut h, Key::ArrowUp, Modifiers::COMMAND);
+    // Cmd+↑ : début du document = dans le frontmatter, sa source réapparaît
+    type_text(&mut h, "#");
+    assert!(h.state().text().starts_with("#---\n"), "{:?}", &h.state().text()[..40]);
+}

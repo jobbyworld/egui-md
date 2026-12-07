@@ -45,6 +45,8 @@ pub struct Opts {
     pub wiki_exists: Option<Rc<dyn Fn(&str) -> bool>>,
     /// coloration des blocs de code
     pub hl: Option<Rc<Highlighter>>,
+    /// frontmatter masqué (rendu statique / export)
+    pub hide_frontmatter: bool,
 }
 
 /// Rôle d'une ligne vis-à-vis des blocs widgets.
@@ -171,6 +173,9 @@ impl Layout {
     fn role(&self, i: usize) -> Role {
         let Some(k) = self.st.lines[i].widget else { return Role::Normal };
         let w = &self.st.widgets[k];
+        if self.opts.hide_frontmatter && w.kind == WidgetKind::Frontmatter {
+            return Role::Hidden;
+        }
         let rev = self.wrev[k];
         if widgets::replaces(&w.kind) {
             if !rev {
@@ -278,6 +283,7 @@ impl Layout {
             LineKind::Rule => 2,
             LineKind::Blank => 3,
             LineKind::Code { fence, .. } => 4 + fence as u64,
+            LineKind::Front => 6,
         };
         for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, self.opts.heading_numbers as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64] {
             h.write_u64(x);

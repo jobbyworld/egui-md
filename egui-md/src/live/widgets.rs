@@ -12,7 +12,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use md_core::live::syntax::{BOLD, CODE, ITAL, LINK, MARK, STRIKE, WIKI, WidgetKind, inline_spans};
 
-use crate::media::{MermaidChan, Rendered, add_image, embed_height, extract, hash_of, image_uri, render_mermaid};
+use crate::media::{MermaidChan, Rendered, add_image, embed_height, extract, hash_of, image_uri, render_mermaid, shift_headings};
 use crate::table::{self, Align};
 use crate::theme::Theme;
 use crate::{EmbedCtx, EmbedHost, IncludeResolver};
@@ -24,6 +24,8 @@ pub struct WidgetState {
     pending: HashSet<u64>,
     chan: MermaidChan,
     subs: HashMap<String, super::LiveEditor>,
+    /// rendu statique : titres et liens des notes incluses (ordonnée écran du haut de l'inclusion)
+    pub collected: Vec<(f32, crate::StaticLayout)>,
 }
 
 /// Contexte fourni par l'éditeur.
@@ -38,6 +40,8 @@ pub struct Env<'a> {
     /// rendu synchrone (export) : pas de rendu Mermaid en arrière-plan
     pub sync: bool,
     pub heading_numbers: bool,
+    /// numérotation juste avant une inclusion : la note incluse se range sous le dernier titre ouvert
+    pub numbering: Option<md_core::NumberingState>,
 }
 
 thread_local! {
@@ -55,13 +59,14 @@ pub fn estimate(kind: &WidgetKind, src: &str, th: &Theme) -> f32 {
         WidgetKind::Image { width: Some(w), .. } => w * 0.6,
         WidgetKind::Table => src.lines().count().saturating_sub(1) as f32 * th.base * 1.7 + 8.0,
         WidgetKind::Embed { .. } => 120.0,
+        WidgetKind::Frontmatter => 40.0 + src.lines().count() as f32 * th.base * 1.8,
         _ => 200.0,
     }
 }
 
 /// Le widget remplace-t-il ses lignes (sinon : les lignes restent, stylées) ?
 pub fn replaces(kind: &WidgetKind) -> bool {
-    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. })
+    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. } | WidgetKind::Frontmatter)
 }
 
 /// Aperçu sous la source quand le widget est en cours d'édition (comme Obsidian).
@@ -348,17 +353,26 @@ fn embed(ui: &mut Ui, ws: &mut WidgetState, env: &Env, target: &str, src: &str, 
                 ui.label(RichText::new(e).weak().italics());
             }
             Ok(body) => {
-                let sub = ws.subs.entry(target.to_string()).or_insert_with(|| super::LiveEditor::new(""));
+                // titres décalés sous le titre qui précède l'inclusion, numérotation continuée
+                let ns = env.numbering.clone().unwrap_or_default();
+                let body = shift_headings(&body, ns.level());
+                // un éditeur par emplacement (une même note incluse deux fois n'a pas la même numérotation)
+                let sub = ws.subs.entry(format!("{target}#{id:?}")).or_insert_with(|| super::LiveEditor::new(""));
                 if sub.text() != body {
                     *sub = super::LiveEditor::new(&body);
                 }
                 sub.set_heading_numbers(env.heading_numbers);
+                sub.set_numbering_start(ns);
                 sub.base_dir = env.base_dir.map(Path::to_path_buf);
                 sub.resolver = env.resolver.cloned();
                 sub.embed = env.embed.cloned();
                 DEPTH.with(|d| d.set(depth + 1));
-                sub.show_static(ui);
+                let top_abs = ui.cursor().min.y;
+                let sl = sub.show_static(ui);
                 DEPTH.with(|d| d.set(depth));
+                if env.sync {
+                    ws.collected.push((top_abs, sl));
+                }
             }
         }
         let bottom = ui.min_rect().max.y;

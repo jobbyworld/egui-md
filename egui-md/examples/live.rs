@@ -4,7 +4,13 @@
 use eframe::egui;
 use egui_md::live::LiveEditor;
 
-const SAMPLE: &str = "# Prototype WYSIWYG
+const SAMPLE: &str = "---
+titre: Démo WYSIWYG
+tags: [egui, markdown]
+brouillon: true
+---
+
+# Prototype WYSIWYG
 
 Un **seul flux de texte** : la sélection traverse les paragraphes, les titres et les listes. La syntaxe \
 *disparaît* sauf là où est le curseur : `code`, ~~barré~~, ==surligné==, [un lien](https://example.com) \
