@@ -26,6 +26,8 @@ pub struct WidgetState {
     subs: HashMap<String, super::MarkdownEditor>,
     /// rendu statique : titres et liens des notes incluses (ordonnée écran du haut de l'inclusion)
     pub collected: Vec<(f32, crate::StaticLayout)>,
+    /// titre (rang) choisi dans une table des matières à cette frame
+    pub jump: Option<usize>,
 }
 
 /// Contexte fourni par l'éditeur.
@@ -47,6 +49,8 @@ pub struct Env<'a> {
     pub image_scroll: bool,
     pub max_image_width: Option<f32>,
     pub mermaid_theme: Option<&'a str>,
+    /// plan du document (pour `[TOC]`)
+    pub outline: &'a [crate::floating_toc::TocItem],
 }
 
 thread_local! {
@@ -64,6 +68,7 @@ pub fn estimate(kind: &WidgetKind, src: &str, th: &Theme) -> f32 {
         WidgetKind::Image { width: Some(w), .. } => w * 0.6,
         WidgetKind::Table => src.lines().count().saturating_sub(1) as f32 * th.base * 1.7 + 8.0,
         WidgetKind::Embed { .. } => 120.0,
+        WidgetKind::Toc => 60.0,
         WidgetKind::Frontmatter => 40.0 + src.lines().count() as f32 * th.base * 1.8,
         _ => 200.0,
     }
@@ -71,7 +76,7 @@ pub fn estimate(kind: &WidgetKind, src: &str, th: &Theme) -> f32 {
 
 /// Le widget remplace-t-il ses lignes (sinon : les lignes restent, stylées) ?
 pub fn replaces(kind: &WidgetKind) -> bool {
-    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. } | WidgetKind::Frontmatter)
+    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. } | WidgetKind::Frontmatter | WidgetKind::Toc)
 }
 
 /// Aperçu sous la source quand le widget est en cours d'édition (comme Obsidian).
@@ -88,10 +93,32 @@ pub fn show(ui: &mut Ui, ws: &mut WidgetState, env: &Env, kind: &WidgetKind, src
             WidgetKind::Mermaid => mermaid(ui, ws, env, src),
             WidgetKind::Table => table(ui, env, src),
             WidgetKind::Embed { target, .. } => embed(ui, ws, env, target, src, id),
+            WidgetKind::Toc => toc(ui, ws, env),
             _ => {}
         }
     });
     r.response.rect.height().max(4.0)
+}
+
+/// Table des matières cliquable (numérotée) ; le clic choisit le titre à rejoindre.
+fn toc(ui: &mut Ui, ws: &mut WidgetState, env: &Env) {
+    let th = env.th;
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).corner_radius(6.0).fill(th.code_bg).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Table des matières").small().color(th.weak));
+        if env.outline.is_empty() {
+            ui.label(RichText::new("(aucun titre)").color(th.weak));
+        }
+        for e in env.outline {
+            ui.horizontal(|ui| {
+                ui.add_space(16.0 * e.depth as f32);
+                ui.label(RichText::new(&e.number).color(th.weak).small());
+                if ui.link(&e.text).clicked() {
+                    ws.jump = Some(e.index);
+                }
+            });
+        }
+    });
 }
 
 fn image(ui: &mut Ui, env: &Env, src: &str, width: Option<f32>) {

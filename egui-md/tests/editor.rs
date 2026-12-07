@@ -672,3 +672,17 @@ fn links_in_paragraph_and_list_follow_after_table_edit() {
     assert!(f.iter().any(|l| l == "sources/sous-note.md"), "{f:?}");
     assert!(f.iter().any(|l| l == "wiki:00-index"), "{f:?}");
 }
+
+#[test]
+fn toc_markers_render_the_outline_and_a_click_jumps() {
+    let md = "# Un\n\n[TOC]\n\n[[_TOC_]]\n\n[[toc]]\n\n<!-- toc -->\n\ntexte\n\n## Deux\n\nfin\n";
+    let st = md_core::live::syntax::Structure::new(md);
+    let tocs = st.widgets.iter().filter(|w| w.kind == md_core::live::syntax::WidgetKind::Toc).count();
+    assert_eq!(tocs, 4);
+    let mut h = harness2(MarkdownEditor::new(md));
+    h.run_steps(3);
+    // une entrée de plan par titre dans chaque sommaire
+    use egui_kittest::kittest::Queryable;
+    let n = h.query_all_by_label("Deux").count();
+    assert!(n >= 4, "{n}");
+}

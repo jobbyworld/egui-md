@@ -789,7 +789,7 @@ impl MarkdownEditor {
         self.update_menu(focused);
         if let (true, Some(m)) = (focused, self.menu.clone()) {
             let cr = kl.1.caret_rect(self.doc.sel.head).translate(origin);
-            if let Some(k) = complete::show(ui, id.with("menu"), cr.left_bottom() + vec2(0.0, 4.0), &m) {
+            if let Some(k) = complete::show(ui, id.with("menu"), cr.left_bottom() + vec2(0.0, 4.0), cr.top() - 4.0, &m) {
                 self.accept_menu(&m, k, ui.input(|i| i.time));
                 self.lay = None;
                 ui.ctx().request_repaint();
@@ -984,8 +984,22 @@ impl MarkdownEditor {
             // widget (à la place des lignes, ou en aperçu sous la source)
             if let Some((k, wr)) = lay.widget_rect(i) {
                 let w = &lay.st.widgets[k];
+                let outline: Vec<TocItem> = if w.kind == WidgetKind::Toc {
+                    lay.st
+                        .lines
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, l)| {
+                            let (no, gi) = (l.heading_no.as_ref()?, lay.heading_index(j)?);
+                            Some(TocItem { index: gi, depth: no.matches('.').count(), number: no.clone(), text: heading_text(&lay.text[l.start..l.end]), y: 0.0 })
+                        })
+                        .collect()
+                } else {
+                    vec![]
+                };
                 let env = Env {
                     th,
+                    outline: &outline,
                     base_dir: self.base_dir.as_deref(),
                     document_path: self.document_path.as_deref(),
                     embed: self.embed.as_ref(),
@@ -1072,6 +1086,10 @@ impl MarkdownEditor {
                 } else {
                     widgets::show(ui, &mut self.ws, &env, &w.kind, &lay.text[w.range.clone()], wr, id)
                 };
+                if let Some(gi) = self.ws.jump.take() {
+                    self.scroll_to = Some(gi);
+                    ui.ctx().request_repaint();
+                }
                 dirty |= lay.record_widget_h(k, h, wr.height());
                 if focused && sel.min() <= w.range.start && sel.max() >= w.range.end && !sel.is_empty() && v.role != Role::Preview(k) {
                     painter.rect_filled(wr, 2.0, th.sel_fill);

@@ -59,23 +59,43 @@ pub fn keys(ui: &Ui, m: &mut Menu) -> Action {
     act
 }
 
-/// Dessine le menu sous `at` (écran) ; renvoie le choix cliqué.
-pub fn show(ui: &Ui, id: Id, at: Pos2, m: &Menu) -> Option<usize> {
+/// Dessine le menu sous `below` (écran), ou au-dessus (`above_y`) quand la place manque ; défile quand il est
+/// long ; renvoie le choix cliqué.
+pub fn show(ui: &Ui, id: Id, below: Pos2, above_y: f32, m: &Menu) -> Option<usize> {
     let mut picked = None;
-    Area::new(id).order(Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+    let screen = ui.ctx().content_rect();
+    let want = (m.items.len() as f32 * 24.0 + 12.0).min(320.0);
+    let space_below = screen.max.y - below.y - 8.0;
+    let space_above = above_y - screen.min.y - 8.0;
+    let up = space_below < want && space_above > space_below;
+    let max_h = (if up { space_above } else { space_below }).clamp(60.0, 320.0);
+    let sel_key = id.with("last_sel");
+    let moved = ui.ctx().data_mut(|d| {
+        let last = d.get_temp::<usize>(sel_key);
+        d.insert_temp(sel_key, m.sel);
+        last != Some(m.sel)
+    });
+    let area = Area::new(id).order(Order::Foreground).constrain(true);
+    let area = if up { area.pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(Pos2::new(below.x, above_y)) } else { area.fixed_pos(below) };
+    area.show(ui.ctx(), |ui| {
         Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_min_width(180.0);
-            for (k, it) in m.items.iter().enumerate().take(12) {
-                ui.horizontal(|ui| {
-                    let r = ui.selectable_label(k == m.sel, &it.label);
-                    if !it.detail.is_empty() {
-                        ui.label(RichText::new(&it.detail).weak().small());
-                    }
-                    if r.clicked() {
-                        picked = Some(k);
-                    }
-                });
-            }
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
+                for (k, it) in m.items.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let r = ui.selectable_label(k == m.sel, &it.label);
+                        if k == m.sel && moved {
+                            r.scroll_to_me(None);
+                        }
+                        if !it.detail.is_empty() {
+                            ui.label(RichText::new(&it.detail).weak().small());
+                        }
+                        if r.clicked() {
+                            picked = Some(k);
+                        }
+                    });
+                }
+            });
         });
     });
     picked

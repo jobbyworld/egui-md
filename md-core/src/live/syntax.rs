@@ -279,6 +279,8 @@ pub enum WidgetKind {
     Callout { ty: String, fold: Option<char>, title: String },
     /// frontmatter YAML (panneau de propriétés)
     Frontmatter,
+    /// `[TOC]`, `[[_TOC_]]`, `[[toc]]` ou `<!-- toc -->` seul sur sa ligne : table des matières générée
+    Toc,
 }
 
 impl Structure {
@@ -464,7 +466,9 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
             }
             LineKind::Text if l.cls.quote == 0 && l.cls.list.is_none() => {
                 let t = lt.trim();
-                if let Some(k) = parse_image_line(t).or_else(|| parse_embed_line(t)) {
+                if is_toc_line(t) {
+                    out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: WidgetKind::Toc });
+                } else if let Some(k) = parse_image_line(t).or_else(|| parse_embed_line(t)) {
                     out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: k });
                 } else if t.starts_with('|') && i + 1 < lines.len() && is_table_sep(&text[lines[i + 1].start..lines[i + 1].end]) {
                     let mut j = i + 2;
@@ -492,6 +496,12 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
         i += 1;
     }
     out
+}
+
+/// Marqueur de table des matières : `[TOC]`, `[[_TOC_]]`, `[[toc]]`, `<!-- toc -->` (casse libre).
+pub fn is_toc_line(t: &str) -> bool {
+    let t = t.trim().to_ascii_lowercase();
+    matches!(t.as_str(), "[toc]" | "[[_toc_]]" | "[[toc]]" | "<!-- toc -->" | "<!--toc-->")
 }
 
 /// `![alt](src)` / `![alt|400](src)` / `![alt|800x400](src)` occupant toute la ligne.
