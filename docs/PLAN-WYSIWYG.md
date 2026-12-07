@@ -96,7 +96,7 @@ menu `/`, emojis, recherche (devient une recherche dans la source unique — plu
 | # | Contenu | Critère de sortie |
 |---|---|---|
 | **0** | **Spike moteur** : texte de 3 paragraphes + titre + `**gras**` ; galley avec plages masquées, mapping offset↔position, caret, clic, ←→↑↓, frappe, Retour arrière, sélection multi-paragraphes, IME | validé à la main dans la démo (AZERTY, accents) |
-| **1** | Modèle : rope, transactions, undo, sélection, parse incrémental, commandes Markdown portées | tests + proptest (édition aléatoire ⇒ source = attendu) |
+| **1** | Modèle : transactions, undo, sélection, parse incrémental, commandes Markdown portées | tests + proptest (édition aléatoire ⇒ source = attendu) |
 | **2** | Vue complète texte : titres, listes, tâches (case), citations, inline (gras, italique, code, liens, wikilinks), révélation au curseur, presse-papiers, virtualisation | démo utilisable au quotidien sur un vrai document |
 | **3** | Widgets remplacés : image, règle, callout, code coloré, Mermaid, inclusions, `EmbedHost`, table (grille) | parité avec la version actuelle |
 | **4** | Ergonomie : menu `/`, input rules, barre flottante, menu contextuel, recherche, repli, TOC, frontmatter | parité Typora/Obsidian sur la liste §1 |
@@ -104,6 +104,23 @@ menu `/`, emojis, recherche (devient une recherche dans la source unique — plu
 
 L'ancien éditeur reste fonctionnel jusqu'à la phase 3 (nouveau widget derrière `MarkdownEditor::set_engine` ou
 module séparé), pour ne jamais casser la démo.
+
+## État
+
+- **Phase 0 — FAIT, validée** (prototype `egui-md/src/live`, démo `cargo run -p egui-md --example live`).
+- **Phase 1 — FAIT** : modèle dans `md-core/src/live` (sans egui).
+  - `Doc` : texte `String` (pas de rope : `replace_range` sur 1,4 Mo ≈ 45 µs, et pulldown-cmark / la mise en
+    page veulent des `&str` contigus), sélection en octets, transactions `Vec<Change>`, historique par
+    changements inverses avec regroupement (frappe, effacement, composition IME), proptest « tout annuler =
+    texte d'origine ».
+  - `syntax` : classification des lignes, `Structure` (une passe linéaire : types de lignes, blocs de code,
+    numéros de listes, unités inline), éléments inline par pulldown-cmark avec cache par unité (seule l'unité
+    modifiée est réanalysée).
+  - `commands` : Entrée/retour arrière/Tab (multi-lignes)/cases/gras-italique/déplacements, testés sans egui.
+  - Vue : galleys construits à la demande pour les seules lignes visibles, hauteurs mesurées en cache (estimées
+    sinon) ; changement de sélection = remise en page des seules lignes concernées.
+  - Mesures (release, 20 000 lignes / 1,4 Mo) : frame au repos ≈ 15 µs, flèche ≈ 0,2 ms, frappe ≈ 3 ms
+    (`cargo test -p egui-md --release --test live perf -- --ignored --nocapture`).
 
 ## 6. Risques
 

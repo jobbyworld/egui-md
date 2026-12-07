@@ -1,27 +1,38 @@
-//! Éditeur WYSIWYG façon Typora / Obsidian (prototype, phase 0 de `docs/PLAN-WYSIWYG.md`).
+//! Éditeur WYSIWYG façon Typora / Obsidian (`docs/PLAN-WYSIWYG.md`).
 //!
 //! Un seul texte Markdown, une seule sélection (en octets) qui traverse librement les lignes ;
 //! la syntaxe est retirée du rendu sauf là où la sélection la touche ; préfixes de liste, de tâche
-//! et de citation dessinés dans la gouttière (puce, numéro, case, barre).
+//! et de citation dessinés dans la gouttière (puce, numéro, case, barre). Le modèle (texte,
+//! transactions, annulation, structure, commandes) est dans `md_core::live` ; ce module fait la
+//! mise en page (virtualisée), l'entrée (souris, clavier, IME, presse-papiers) et le rendu.
 
 mod layout;
-pub mod model;
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use egui::text::CCursor;
 use egui::{
     Align2, Color32, CursorIcon, Event, EventFilter, FontId, Id, ImeEvent, Key, Modifiers, Pos2, Rect,
     Sense, Stroke, Ui, pos2, vec2,
 };
+use md_core::live::commands::{self, prev_char, word_at, word_left, word_right};
+use md_core::live::syntax::{LineKind, Marker, Structure};
+use md_core::live::{Doc, EditKind, Sel};
 
-use layout::{Kind, Layout, Params, QUOTE_W};
-use model::{Doc, EditKind, Marker, Sel, next_char, prev_char, word_at, word_left, word_right};
+use layout::{Caches, Layout, LayoutParams, QUOTE_W};
 
 use crate::theme::Theme;
+
+pub use md_core::live as model;
 
 pub struct LiveOutput {
     pub changed: bool,
     pub response: egui::Response,
 }
+
+/// Clé de validité d'une mise en page : texte, sélection, focus, largeur, thème.
+type LayKey = (u64, Sel, bool, u32, u32, bool);
 
 pub struct LiveEditor {
     pub doc: Doc,
@@ -32,6 +43,18 @@ pub struct LiveEditor {
     preedit: Option<std::ops::Range<usize>>,
     /// glisser commencé dans le widget (sélection à la souris)
     dragging: bool,
+    caches: Rc<RefCell<Caches>>,
+    /// (version du texte, structure, copie du texte)
+    st: Option<(u64, Rc<Structure>, Rc<str>)>,
+    lay: Option<(LayKey, Layout)>,
+}
+
+/// Contexte de mise en page d'une frame.
+struct Frame<'a> {
+    ui: &'a Ui,
+    th: &'a Theme,
+    width: f32,
+    focused: bool,
 }
 
 impl LiveEditor {
@@ -42,6 +65,9 @@ impl LiveEditor {
             desired_x: None,
             preedit: None,
             dragging: false,
+            caches: Default::default(),
+            st: None,
+            lay: None,
         }
     }
 
@@ -54,44 +80,95 @@ impl LiveEditor {
         &self.doc.text
     }
 
-    fn layout(&self, ui: &Ui, th: &Theme, width: f32, focused: bool) -> Layout {
-        layout::build(ui, &Params { text: &self.doc.text, sel: self.doc.sel, focused, width, th })
+    /// Nombre de lignes mises en page lors de la dernière frame (virtualisation).
+    pub fn laid_out_lines(&self) -> usize {
+        self.lay.as_ref().map_or(0, |l| l.1.built_count())
+    }
+
+    /// Structure du texte actuel (recalculée seulement quand le texte change).
+    pub fn structure(&mut self) -> Rc<Structure> {
+        self.sync_structure().0
+    }
+
+    fn sync_structure(&mut self) -> (Rc<Structure>, Rc<str>) {
+        let v = self.doc.version;
+        if self.st.as_ref().is_none_or(|s| s.0 != v) {
+            self.caches.borrow_mut().inline.collect();
+            self.st = Some((v, Rc::new(Structure::new(&self.doc.text)), Rc::from(self.doc.text.as_str())));
+        }
+        let s = self.st.as_ref().unwrap();
+        (s.1.clone(), s.2.clone())
+    }
+
+    fn key(&self, f: &Frame) -> LayKey {
+        (self.doc.version, self.doc.sel, f.focused, f.width.to_bits(), f.th.base.to_bits(), f.th.dark)
+    }
+
+    /// Mise en page valide pour l'état actuel : celle passée en argument si elle l'est encore, sinon une nouvelle.
+    fn layout(&mut self, f: &Frame, prev: Option<(LayKey, Layout)>) -> (LayKey, Layout) {
+        let key = self.key(f);
+        if let Some(p) = prev {
+            if p.0 == key {
+                return p;
+            }
+            // seule la sélection (ou le focus) a changé : mise à jour partielle
+            let (k, lay) = p;
+            if (k.0, k.3, k.4, k.5) == (key.0, key.3, key.4, key.5) {
+                return (key, lay.reselect(self.doc.sel, f.focused));
+            }
+        }
+        let (st, text) = self.sync_structure();
+        let lay = Layout::new(LayoutParams {
+            ctx: f.ui.ctx(),
+            text,
+            st,
+            sel: self.doc.sel,
+            focused: f.focused,
+            width: f.width,
+            th: f.th,
+            caches: self.caches.clone(),
+        });
+        (key, lay)
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> LiveOutput {
         let th = Theme::from_ui(ui);
         let id = ui.make_persistent_id(self.id_salt);
         let width = ui.available_width();
+        let origin = ui.cursor().min.to_vec2();
+        let clip = ui.clip_rect();
+        let visible = (clip.min.y - origin.y - 50.0)..(clip.max.y - origin.y + 50.0);
         let focused = ui.memory(|m| m.has_focus(id));
-        let mut lay = self.layout(ui, &th, width, focused);
+        let prev = self.lay.take();
+        let (key, mut lay) = self.layout(&Frame { ui, th: &th, width, focused }, prev);
+        lay.prepare(visible.clone());
 
         let (rect, _) = ui.allocate_exact_size(vec2(width, lay.height.max(th.base * 2.0)), Sense::hover());
         let resp = ui.interact(rect, id, Sense::click_and_drag());
-        let origin = rect.min.to_vec2();
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
 
-        let before = (self.doc.text.len(), self.doc.sel);
-        let mut changed = false;
+        let version0 = self.doc.version;
+        let sel0 = self.doc.sel;
         let mut moved = false; // caret déplacé au clavier → défilement
+        let now = ui.input(|i| i.time);
 
         // ---------------- souris
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let shift = ui.input(|i| i.modifiers.shift);
         let pressed = ui.input(|i| i.pointer.primary_pressed());
-        if pressed && resp.hovered() && !ui.memory(|m| m.has_focus(id)) {
+        if pressed && resp.hovered() && !focused {
             ui.memory_mut(|m| m.request_focus(id));
         }
         if let Some(p) = pointer {
             let local = p - origin;
             if pressed && resp.hovered() {
-                if let Some(at) = self.task_hit(&lay, local, &th) {
-                    self.toggle_task(at, ui.input(|i| i.time));
-                    changed = true;
+                if let Some(at) = task_hit(&lay, local, &th) {
+                    commands::toggle_task(&mut self.doc, at, now);
                 } else {
                     let b = lay.src_at(local.to_vec2());
-                    self.doc.sel = if shift { Sel { anchor: self.doc.sel.anchor, head: b } } else { Sel::caret(b) };
+                    self.doc.set_sel(if shift { Sel::new(self.doc.sel.anchor, b) } else { Sel::caret(b) });
                     self.doc.break_group();
                     self.dragging = true;
                     self.desired_x = None;
@@ -99,9 +176,8 @@ impl LiveEditor {
             }
             if self.dragging && ui.input(|i| i.pointer.primary_down()) {
                 let b = lay.src_at(local.to_vec2());
-                self.doc.sel.head = b;
+                self.doc.set_sel(Sel::new(self.doc.sel.anchor, b));
                 if !rect.contains(p) {
-                    // défilement automatique pendant le glisser
                     ui.scroll_to_rect(Rect::from_center_size(p, vec2(1.0, 1.0)), None);
                 }
             }
@@ -111,16 +187,18 @@ impl LiveEditor {
         }
         if resp.double_clicked() {
             let r = word_at(&self.doc.text, self.doc.sel.head);
-            self.doc.sel = Sel { anchor: r.start, head: r.end };
+            self.doc.set_sel(Sel::new(r.start, r.end));
         }
         if resp.triple_clicked() {
             let h = self.doc.sel.head;
             let (a, b) = (self.doc.line_start(h), self.doc.line_end(h));
-            self.doc.sel = Sel { anchor: a, head: (b + 1).min(self.doc.text.len()) };
+            self.doc.set_sel(Sel::new(a, (b + 1).min(self.doc.text.len())));
         }
 
         // ---------------- clavier / IME / presse-papiers
         let focused = ui.memory(|m| m.has_focus(id));
+        let f = Frame { ui, th: &th, width, focused };
+        let mut kl = (key, lay);
         if focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -129,14 +207,13 @@ impl LiveEditor {
                 )
             });
             let events = ui.input(|i| i.events.clone());
-            let now = ui.input(|i| i.time);
             let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
             for ev in events {
+                // un événement précédent a pu changer le texte : la structure doit suivre
+                kl = self.layout(&f, Some(kl));
+                let lay = &kl.1;
                 match ev {
-                    Event::Text(t) if self.preedit.is_none() => {
-                        self.doc.insert(&t, EditKind::Typing, now);
-                        changed = true;
-                    }
+                    Event::Text(t) if self.preedit.is_none() => self.doc.insert(&t, EditKind::Typing, now),
                     Event::Copy => {
                         if !self.doc.sel.is_empty() {
                             ui.ctx().copy_text(self.doc.selected().to_string());
@@ -146,68 +223,64 @@ impl LiveEditor {
                         if !self.doc.sel.is_empty() {
                             ui.ctx().copy_text(self.doc.selected().to_string());
                             self.doc.insert("", EditKind::Other, now);
-                            changed = true;
                         }
                     }
-                    Event::Paste(s) => {
-                        self.doc.insert(&s.replace("\r\n", "\n"), EditKind::Other, now);
-                        changed = true;
-                    }
-                    Event::Ime(ime) => {
-                        changed |= self.ime(ime, now);
-                    }
-                    Event::Key { key, pressed: true, modifiers, .. } => {
-                        let (c, m) = self.key(&lay, key, modifiers, mac, now);
-                        changed |= c;
-                        moved |= m;
-                    }
+                    Event::Paste(s) => self.doc.insert(&s.replace("\r\n", "\n"), EditKind::Other, now),
+                    Event::Ime(ime) => self.ime(ime, now),
+                    Event::Key { key, pressed: true, modifiers, .. } => moved |= self.on_key(lay, key, modifiers, mac, now),
                     _ => {}
                 }
             }
         }
 
-        if changed || (self.doc.text.len(), self.doc.sel) != before {
-            lay = self.layout(ui, &th, width, focused);
+        let changed = self.doc.version != version0;
+        if changed || self.doc.sel != sel0 || kl.0 != self.key(&f) {
             // le caret ne reste jamais dans un préfixe dessiné dans la gouttière
+            let st = self.structure();
             let s = self.doc.sel;
-            let fixed = Sel { anchor: if s.is_empty() { clamp_gutter(&lay, s.head) } else { s.anchor }, head: clamp_gutter(&lay, s.head) };
-            if fixed != s {
-                self.doc.sel = fixed;
-                lay = self.layout(ui, &th, width, focused);
-            }
+            let head = st.clamp_gutter(s.head);
+            self.doc.sel = Sel::new(if s.is_empty() { head } else { s.anchor }, head);
+            kl = self.layout(&f, Some(kl));
+            kl.1.prepare(visible);
             ui.ctx().request_repaint();
         }
 
-        // ---------------- rendu
+        self.paint(ui, &kl.1, rect, &th, focused, moved);
+        self.lay = Some(kl);
+        LiveOutput { changed, response: resp }
+    }
+
+    fn paint(&self, ui: &Ui, lay: &Layout, rect: Rect, th: &Theme, focused: bool, moved: bool) {
         let painter = ui.painter_at(rect.expand(2.0));
+        let origin = rect.min.to_vec2();
         let clip = ui.clip_rect();
         let sel = self.doc.sel;
+        let width = rect.width();
         let first = lay.line_at_y(clip.min.y - origin.y);
         let last = lay.line_at_y(clip.max.y - origin.y);
-        for l in &lay.lines[first..=last] {
-            let o = origin + l.origin();
-            let top = origin.y + l.y;
-            let row0 = l.galley.rows.first().map_or(l.galley.size().y * 0.5, |r| r.rect().center().y);
-            // fond des blocs de code
-            if matches!(l.kind, Kind::Code { .. }) {
-                painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, l.h)), 0.0, th.code_bg);
+        for i in first..=last {
+            let l = &lay.st.lines[i];
+            let v = &lay.views[i];
+            let o = origin + lay.origin(i);
+            let top = origin.y + v.y;
+            let g = lay.galley(i);
+            let row0 = g.rows.first().map_or(g.size().y * 0.5, |r| r.rect().center().y);
+            if l.is_code() {
+                painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, v.h)), 0.0, th.code_bg);
             }
-            // barres de citation
             for q in 0..l.cls.quote {
                 let x = rect.min.x + q as f32 * QUOTE_W + 4.0;
-                painter.line_segment([pos2(x, top), pos2(x, top + l.h)], Stroke::new(3.0, th.weak.gamma_multiply(0.6)));
+                painter.line_segment([pos2(x, top), pos2(x, top + v.h)], Stroke::new(3.0, th.weak.gamma_multiply(0.6)));
             }
-            // règle
-            if l.kind == Kind::Rule && !l.revealed {
-                let y = top + l.h * 0.5;
+            if l.kind == LineKind::Rule && !v.revealed {
+                let y = top + v.h * 0.5;
                 painter.line_segment([pos2(o.x, y), pos2(rect.max.x, y)], Stroke::new(1.0, th.weak));
             }
-            // gouttière de liste
             if let Some(li) = &l.cls.list {
                 let cy = o.y + row0;
                 let cx = o.x - 12.0;
                 match (&li.task, &li.marker) {
-                    (Some((_, done)), _) => paint_checkbox(&painter, pos2(cx, cy), *done, &th),
+                    (Some((_, done)), _) => paint_checkbox(&painter, pos2(cx, cy), *done, th),
                     (None, Marker::Bullet(_)) => {
                         if li.indent >= 2 {
                             painter.circle_stroke(pos2(cx, cy), 2.6, Stroke::new(1.2, th.text));
@@ -221,29 +294,26 @@ impl LiveEditor {
                     }
                 }
             }
-            // sélection
-            if focused && !sel.is_empty() && sel.min() <= l.end && sel.max() >= l.start && sel.max() > l.start.min(sel.max()) {
+            if focused && !sel.is_empty() && sel.min() <= l.end && sel.max() >= l.start {
                 let a = sel.min().max(l.start);
                 let b = sel.max().min(l.end);
-                paint_range(&painter, l, a, b, sel.max() > l.end, o.to_pos2(), th.sel_fill);
+                paint_range(&painter, lay, i, a, b, sel.max() > l.end, o.to_pos2(), th.sel_fill);
             }
-            painter.galley(Pos2::new(o.x, o.y), l.galley.clone(), th.text);
-            // préédition IME soulignée
+            painter.galley(o.to_pos2(), g.clone(), th.text);
             if let Some(pr) = &self.preedit
                 && pr.start >= l.start
                 && pr.end <= l.end
             {
-                let ga = l.galley.pos_from_cursor(CCursor::new(l.disp_of(pr.start)));
-                let gb = l.galley.pos_from_cursor(CCursor::new(l.disp_of(pr.end)));
+                let ga = g.pos_from_cursor(CCursor::new(lay.disp_of(i, pr.start)));
+                let gb = g.pos_from_cursor(CCursor::new(lay.disp_of(i, pr.end)));
                 let y = o.y + ga.max.y;
                 painter.line_segment([pos2(o.x + ga.min.x, y), pos2(o.x + gb.min.x, y)], Stroke::new(1.5, th.text));
             }
         }
 
-        // caret + IME
         if focused {
             let cr = lay.caret_rect(sel.head).translate(origin);
-            let cr = Rect::from_min_max(pos2(cr.min.x, cr.min.y), pos2(cr.min.x + 1.5, cr.max.y));
+            let cr = Rect::from_min_max(cr.min, pos2(cr.min.x + 1.5, cr.max.y));
             painter.rect_filled(cr, 0.0, th.text);
             if moved {
                 ui.scroll_to_rect(cr.expand2(vec2(0.0, th.base)), None);
@@ -258,310 +328,153 @@ impl LiveEditor {
                 })
             });
         }
-
-        LiveOutput { changed, response: resp }
     }
 
-    fn task_hit(&self, lay: &Layout, local: Pos2, th: &Theme) -> Option<usize> {
-        let l = &lay.lines[lay.line_at_y(local.y)];
-        let li = l.cls.list.as_ref()?;
-        let (at, _) = li.task?;
-        let o = l.origin();
-        let row0 = l.galley.rows.first().map_or(th.base * 0.5, |r| r.rect().center().y);
-        let c = pos2(o.x - 12.0, o.y + row0);
-        Rect::from_center_size(c, vec2(18.0, 18.0)).contains(local).then_some(l.start + at)
-    }
-
-    fn toggle_task(&mut self, at: usize, now: f64) {
-        let sel = self.doc.sel;
-        let done = self.doc.text.as_bytes().get(at + 1).is_some_and(|&b| b != b' ');
-        self.doc.edit(at + 1..at + 2, if done { " " } else { "x" }, EditKind::Other, now);
-        self.doc.sel = sel;
-    }
-
-    fn ime(&mut self, ime: ImeEvent, now: f64) -> bool {
-        match ime {
-            ImeEvent::Preedit { text, .. } => {
-                if text.is_empty() && self.preedit.is_none() {
-                    return false;
-                }
-                let r = self.preedit.take().unwrap_or(self.doc.sel.range());
-                let start = r.start;
-                self.doc.edit(r, &text, EditKind::Typing, now);
-                if !text.is_empty() {
-                    self.preedit = Some(start..start + text.len());
-                }
-                true
-            }
-            ImeEvent::Commit(text) => {
-                if text.is_empty() && self.preedit.is_none() {
-                    return false;
-                }
-                let r = self.preedit.take().unwrap_or(self.doc.sel.range());
-                self.doc.edit(r, &text, EditKind::Typing, now);
-                true
-            }
-            _ => false,
+    fn ime(&mut self, ime: ImeEvent, now: f64) {
+        let (text, commit) = match ime {
+            ImeEvent::Preedit { text, .. } => (text, false),
+            ImeEvent::Commit(text) => (text, true),
+            _ => return,
+        };
+        if text.is_empty() && self.preedit.is_none() {
+            return;
+        }
+        let r = self.preedit.take().unwrap_or(self.doc.sel.range());
+        let start = r.start;
+        self.doc.edit(r, &text, EditKind::Ime, now);
+        if commit {
+            self.doc.break_group();
+        } else if !text.is_empty() {
+            self.preedit = Some(start..start + text.len());
         }
     }
 
-    /// Retourne (texte modifié, caret déplacé).
-    fn key(&mut self, lay: &Layout, key: Key, m: Modifiers, mac: bool, now: f64) -> (bool, bool) {
+    /// Touche : renvoie vrai si le caret a bougé (défilement pour le garder visible).
+    fn on_key(&mut self, lay: &Layout, key: Key, m: Modifiers, mac: bool, now: f64) -> bool {
         let word = if mac { m.alt } else { m.ctrl };
         let line_mod = mac && m.mac_cmd;
-        let t = &self.doc.text;
+        let st = lay.st.clone();
         let sel = self.doc.sel;
         let head = sel.head;
-        let set = |d: &mut Doc, p: usize, extend: bool| {
-            d.sel = if extend { Sel { anchor: d.sel.anchor, head: p } } else { Sel::caret(p) };
-            d.break_group();
+        let len = self.doc.text.len();
+        let go = |d: &mut Doc, p: usize, extend: bool| {
+            d.set_sel(if extend { Sel::new(d.sel.anchor, p) } else { Sel::caret(p) });
         };
         match key {
             Key::ArrowLeft | Key::ArrowRight => {
                 let left = key == Key::ArrowLeft;
+                let t = &self.doc.text;
                 let p = if !sel.is_empty() && !m.shift && !word && !line_mod {
                     if left { sel.min() } else { sel.max() }
                 } else if line_mod {
-                    self.row_edge(lay, head, left)
+                    row_edge(lay, head, left)
                 } else if word {
                     if left { word_left(t, head) } else { word_right(t, head) }
                 } else {
-                    let p = if left { prev_char(t, head) } else { next_char(t, head) };
-                    skip_gutter(lay, p, left)
+                    commands::step(t, &st, head, left)
                 };
-                set(&mut self.doc, p, m.shift);
+                go(&mut self.doc, p, m.shift);
                 self.desired_x = None;
-                (false, true)
             }
             Key::ArrowUp | Key::ArrowDown => {
                 let up = key == Key::ArrowUp;
                 let p = if m.command && !mac || line_mod {
-                    if up { 0 } else { t.len() }
+                    if up { 0 } else { len }
                 } else {
                     self.vertical(lay, head, up)
                 };
                 let keep = self.desired_x;
-                set(&mut self.doc, p, m.shift);
+                go(&mut self.doc, p, m.shift);
                 self.desired_x = keep;
-                (false, true)
             }
             Key::Home | Key::End => {
-                let p = if m.command { if key == Key::Home { 0 } else { t.len() } } else { self.row_edge(lay, head, key == Key::Home) };
-                set(&mut self.doc, p, m.shift);
-                (false, true)
+                let p = if m.command { if key == Key::Home { 0 } else { len } } else { row_edge(lay, head, key == Key::Home) };
+                go(&mut self.doc, p, m.shift);
             }
             Key::A if m.command => {
-                self.doc.sel = Sel { anchor: 0, head: t.len() };
-                (false, false)
+                self.doc.set_sel(Sel::new(0, len));
+                return false;
             }
             Key::Z if m.command => {
-                let c = if m.shift { self.doc.redo() } else { self.doc.undo() };
-                (c, true)
+                if m.shift { self.doc.redo() } else { self.doc.undo() };
             }
-            Key::Y if m.command && !mac => (self.doc.redo(), true),
+            Key::Y if m.command && !mac => {
+                self.doc.redo();
+            }
             Key::B if m.command => {
-                self.doc.toggle_wrap("**", now);
-                (true, false)
+                commands::toggle_wrap(&mut self.doc, "**", now);
+                return false;
             }
             Key::I if m.command => {
-                self.doc.toggle_wrap("*", now);
-                (true, false)
+                commands::toggle_wrap(&mut self.doc, "*", now);
+                return false;
             }
-            Key::Backspace => (self.backspace(lay, word, line_mod, now), true),
-            Key::Delete => {
-                if sel.is_empty() {
-                    let e = if word { word_right(t, head) } else { next_char(t, head) };
-                    self.doc.edit(head..e, "", EditKind::Other, now);
+            Key::Backspace => {
+                if line_mod && sel.is_empty() {
+                    let a = row_edge(lay, head, true);
+                    let a = if a == head { prev_char(&self.doc.text, head) } else { a };
+                    self.doc.edit(a..head, "", EditKind::Other, now);
                 } else {
-                    self.doc.insert("", EditKind::Other, now);
+                    commands::backspace(&mut self.doc, &st, word, now);
                 }
-                (true, true)
             }
-            Key::Enter => {
-                self.enter(lay, m.shift, now);
-                (true, true)
+            Key::Delete => {
+                commands::delete_forward(&mut self.doc, word, now);
             }
-            Key::Tab => (self.indent(lay, m.shift, now), true),
-            _ => (false, false),
+            Key::Enter => commands::enter(&mut self.doc, &st, m.shift, now),
+            Key::Tab => {
+                commands::indent(&mut self.doc, &st, m.shift, now);
+            }
+            _ => return false,
         }
-    }
-
-    fn row_edge(&self, lay: &Layout, b: usize, start: bool) -> usize {
-        let l = &lay.lines[lay.line_of(b)];
-        let c = CCursor::new(l.disp_of(b));
-        let e = if start { l.galley.cursor_begin_of_row(&c) } else { l.galley.cursor_end_of_row(&c) };
-        l.src_of(e.index.0)
+        true
     }
 
     fn vertical(&mut self, lay: &Layout, b: usize, up: bool) -> usize {
         let li = lay.line_of(b);
-        let l = &lay.lines[li];
-        let cc = CCursor::new(l.disp_of(b));
-        let x = *self.desired_x.get_or_insert_with(|| l.x + l.galley.pos_from_cursor(cc).min.x);
-        let row = l.galley.layout_from_cursor(cc).row;
-        let (target, first_row) = if up && row > 0 {
-            (li, false)
-        } else if !up && row + 1 < l.galley.rows.len() {
-            (li, true)
+        let g = lay.galley(li);
+        let cc = CCursor::new(lay.disp_of(li, b));
+        let x = *self.desired_x.get_or_insert_with(|| lay.views[li].x + g.pos_from_cursor(cc).min.x);
+        let row = g.layout_from_cursor(cc).row;
+        let (target, r) = if up && row > 0 {
+            (li, row - 1)
+        } else if !up && row + 1 < g.rows.len() {
+            (li, row + 1)
         } else if up {
             if li == 0 {
                 return 0;
             }
-            (li - 1, false)
+            (li - 1, usize::MAX)
         } else {
-            if li + 1 >= lay.lines.len() {
+            if li + 1 >= lay.views.len() {
                 return self.doc.text.len();
             }
-            (li + 1, true)
+            (li + 1, 0)
         };
-        let t = &lay.lines[target];
-        let rows = &t.galley.rows;
-        let r = if target == li {
-            if up { row - 1 } else { row + 1 }
-        } else if first_row {
-            0
-        } else {
-            rows.len() - 1
-        };
-        let y = rows.get(r).map_or(0.0, |r| r.rect().center().y);
-        let c = t.galley.cursor_from_pos(vec2(x - t.x, y));
-        t.src_of(c.index.0)
-    }
-
-    fn backspace(&mut self, lay: &Layout, word: bool, line: bool, now: f64) -> bool {
-        let sel = self.doc.sel;
-        if !sel.is_empty() {
-            self.doc.insert("", EditKind::Other, now);
-            return true;
-        }
-        let h = sel.head;
-        let l = &lay.lines[lay.line_of(h)];
-        // en début de contenu d'une ligne à préfixe : retirer le préfixe (liste puis citation)
-        if h == l.content && l.content > l.start && !matches!(l.kind, Kind::Code { .. }) {
-            let from = match &l.cls.list {
-                Some(li) => l.start + li.start,
-                None => l.start + l.cls.quote_end - quote_last_len(&self.doc.text[l.start..l.content]),
-            };
-            self.doc.edit(from..l.content, "", EditKind::Other, now);
-            return true;
-        }
-        if h == 0 {
-            return false;
-        }
-        let t = &self.doc.text;
-        let a = if line {
-            self.row_edge(lay, h, true).min(prev_char(t, h))
-        } else if word {
-            word_left(t, h)
-        } else {
-            prev_char(t, h)
-        };
-        // retour arrière au début d'une ligne : on rejoint la fin du contenu de la précédente
-        self.doc.edit(a..h, "", EditKind::Other, now);
-        true
-    }
-
-    fn enter(&mut self, lay: &Layout, plain: bool, now: f64) {
-        let h = self.doc.sel.min();
-        let l = &lay.lines[lay.line_of(h)];
-        if plain || matches!(l.kind, Kind::Code { fence: false }) {
-            let ind: String = if matches!(l.kind, Kind::Code { .. }) {
-                self.doc.text[l.start..l.end].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
-            } else {
-                String::new()
-            };
-            self.doc.insert(&format!("\n{ind}"), EditKind::Other, now);
-            return;
-        }
-        let empty = self.doc.text[l.content..l.end].trim().is_empty();
-        if l.content > l.start && empty && h >= l.content {
-            // item / citation vide : sortir de la liste (retirer le préfixe)
-            self.doc.edit(l.start..l.end, "", EditKind::Other, now);
-            return;
-        }
-        let line = &self.doc.text[l.start..l.end];
-        let mut prefix = line[..l.cls.quote_end].to_string();
-        if let Some(li) = &l.cls.list {
-            let lead: String = line[l.cls.quote_end..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-            prefix.push_str(&lead);
-            match li.marker {
-                Marker::Bullet(c) => prefix.push_str(&format!("{c} ")),
-                Marker::Ordered(n, d) => prefix.push_str(&format!("{}{d} ", l.num.unwrap_or(n) + 1)),
-            }
-            if li.task.is_some() {
-                prefix.push_str("[ ] ");
-            }
-        }
-        if h < l.content {
-            self.doc.sel = Sel::caret(l.content);
-        }
-        self.doc.insert(&format!("\n{prefix}"), EditKind::Other, now);
-    }
-
-    fn indent(&mut self, lay: &Layout, out: bool, now: f64) -> bool {
-        let h = self.doc.sel.head;
-        let li = lay.line_of(h);
-        let l = &lay.lines[li];
-        let Some(lp) = &l.cls.list else {
-            if !out {
-                self.doc.insert("\t", EditKind::Other, now);
-                return true;
-            }
-            return false;
-        };
-        let at = l.start + l.cls.quote_end;
-        let lead_len = self.doc.text[at..].chars().take_while(|c| *c == ' ' || *c == '\t').map(char::len_utf8).sum::<usize>();
-        // colonne du contenu de l'item parent (ligne de liste précédente moins indentée)
-        let parent = lay.lines[..li].iter().rev().filter_map(|p| p.cls.list.as_ref().map(|pl| (p, pl))).find(|(_, pl)| pl.indent <= lp.indent);
-        let sel = self.doc.sel;
-        if out {
-            if lead_len == 0 {
-                return false;
-            }
-            let target = lay.lines[..li]
-                .iter()
-                .rev()
-                .filter_map(|p| p.cls.list.as_ref())
-                .find(|pl| pl.indent < lp.indent)
-                .map_or(0, |pl| pl.indent);
-            let remove = lead_len - target.min(lead_len);
-            self.doc.edit(at..at + remove, "", EditKind::Other, now);
-            self.doc.sel = Sel { anchor: sel.anchor.saturating_sub(remove), head: sel.head.saturating_sub(remove) };
-        } else {
-            let Some((p, pl)) = parent else { return false };
-            let marker_w = p.content - p.start - p.cls.quote_end - pl.indent - pl.task.map_or(0, |_| 4);
-            let target = pl.indent + marker_w;
-            if target <= lp.indent {
-                return false;
-            }
-            let add = " ".repeat(target - lp.indent);
-            self.doc.edit(at..at, &add, EditKind::Other, now);
-            self.doc.sel = Sel { anchor: sel.anchor + add.len(), head: sel.head + add.len() };
-        }
-        true
+        let tg = lay.galley(target);
+        let r = r.min(tg.rows.len().saturating_sub(1));
+        let y = tg.rows.get(r).map_or(0.0, |r| r.rect().center().y);
+        let c = tg.cursor_from_pos(vec2(x - lay.views[target].x, y));
+        lay.src_of(target, c.index.0)
     }
 }
 
-/// Longueur du dernier `> ` d'un préfixe de citation.
-fn quote_last_len(prefix: &str) -> usize {
-    let t = prefix.trim_end_matches(' ');
-    let spaces = prefix.len() - t.len();
-    if t.ends_with('>') { 1 + spaces.min(1) } else { prefix.len() }
+fn row_edge(lay: &Layout, b: usize, start: bool) -> usize {
+    let i = lay.line_of(b);
+    let g = lay.galley(i);
+    let c = CCursor::new(lay.disp_of(i, b));
+    let e = if start { g.cursor_begin_of_row(&c) } else { g.cursor_end_of_row(&c) };
+    lay.src_of(i, e.index.0)
 }
 
-/// Le caret ne s'arrête pas dans un préfixe de gouttière : il saute au contenu ou à la ligne précédente.
-fn clamp_gutter(lay: &Layout, p: usize) -> usize {
-    let l = &lay.lines[lay.line_of(p)];
-    if l.content > l.start && p >= l.start && p < l.content && !matches!(l.kind, Kind::Code { .. }) { l.content } else { p }
-}
-
-fn skip_gutter(lay: &Layout, p: usize, left: bool) -> usize {
-    let l = &lay.lines[lay.line_of(p)];
-    if l.content > l.start && p >= l.start && p < l.content {
-        if left && l.start > 0 { l.start - 1 } else { l.content }
-    } else {
-        p
-    }
+fn task_hit(lay: &Layout, local: Pos2, th: &Theme) -> Option<usize> {
+    let i = lay.line_at_y(local.y);
+    let l = &lay.st.lines[i];
+    let (at, _) = l.cls.list.as_ref()?.task?;
+    let o = lay.origin(i);
+    let row0 = lay.galley(i).rows.first().map_or(th.base * 0.5, |r| r.rect().center().y);
+    let c = pos2(o.x - 12.0, o.y + row0);
+    Rect::from_center_size(c, vec2(18.0, 18.0)).contains(local).then_some(l.start + at)
 }
 
 fn paint_checkbox(p: &egui::Painter, c: Pos2, done: bool, th: &Theme) {
@@ -576,10 +489,11 @@ fn paint_checkbox(p: &egui::Painter, c: Pos2, done: bool, th: &Theme) {
     }
 }
 
-/// Surligne les octets `[a, b]` d'une ligne (rangée par rangée du galley).
-fn paint_range(p: &egui::Painter, l: &layout::Line, a: usize, b: usize, past_end: bool, o: Pos2, fill: Color32) {
-    let g = &l.galley;
-    let (ca, cb) = (CCursor::new(l.disp_of(a)), CCursor::new(l.disp_of(b)));
+/// Surligne les octets `[a, b]` de la ligne `i` (rangée par rangée du galley).
+#[allow(clippy::too_many_arguments)]
+fn paint_range(p: &egui::Painter, lay: &Layout, i: usize, a: usize, b: usize, past_end: bool, o: Pos2, fill: Color32) {
+    let g = lay.galley(i);
+    let (ca, cb) = (CCursor::new(lay.disp_of(i, a)), CCursor::new(lay.disp_of(i, b)));
     let (ra, rb) = (g.layout_from_cursor(ca).row, g.layout_from_cursor(cb).row);
     let (pa, pb) = (g.pos_from_cursor(ca), g.pos_from_cursor(cb));
     for row in ra..=rb {

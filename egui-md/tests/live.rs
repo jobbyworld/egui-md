@@ -164,3 +164,68 @@ fn snapshot_caret_reveals_its_line() {
     }
     h.snapshot("live_caret");
 }
+
+/// Gros document : seules les lignes visibles sont mises en page ; la frappe reste correcte.
+#[test]
+fn only_visible_lines_are_laid_out() {
+    let md: String = (0..5000).map(|i| format!("Ligne **{i}** avec du texte.\n")).collect();
+    let mut h = harness(&md);
+    h.run();
+    let n = h.state().laid_out_lines();
+    assert!(n > 5 && n < 100, "{n} lignes mises en page");
+    focus_start(&mut h);
+    type_text(&mut h, "X");
+    assert!(h.state().text().starts_with("XLigne **0**"));
+    assert!(h.state().laid_out_lines() < 100);
+}
+
+/// Annulation : une frappe groupée, puis Entrée qui continue la liste = deux pas.
+#[test]
+fn undo_steps_follow_typing_groups() {
+    let mut h = harness("- a\n");
+    focus_start(&mut h);
+    key(&mut h, Key::End, Modifiers::NONE);
+    type_text(&mut h, "b");
+    type_text(&mut h, "c");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "- abc\n- \n");
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().text(), "- abc\n");
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().text(), "- a\n");
+}
+
+/// Mesure (release) : `cargo test -p egui-md --release --test live -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn perf_large_document() {
+    let md: String = (0..20_000)
+        .map(|i| match i % 10 {
+            0 => format!("## Section {i}\n"),
+            1 => format!("- [ ] tâche **{i}** avec un [lien](https://x.y/{i})\n"),
+            2 => format!("{}. item numéroté\n", i % 7 + 1),
+            _ => format!("Paragraphe {i} avec du *texte* assez long pour remplir une ligne entière de l'éditeur.\n"),
+        })
+        .collect();
+    println!("{} Ko, {} lignes", md.len() / 1024, md.lines().count());
+    let mut h = harness(&md);
+    let t = std::time::Instant::now();
+    h.run();
+    println!("frame : {:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        h.run();
+    }
+    println!("frame au repos : {:?}", t.elapsed() / 20);
+    focus_start(&mut h);
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        type_text(&mut h, "x");
+    }
+    println!("frappe : {:?} par caractère", t.elapsed() / 20);
+    let t = std::time::Instant::now();
+    for _ in 0..20 {
+        key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    }
+    println!("flèche : {:?} par appui", t.elapsed() / 20);
+}

@@ -8,6 +8,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 pub mod frontmatter;
 mod children;
 mod ops;
+pub mod live;
 pub use ops::TaskRef;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

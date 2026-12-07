@@ -1,14 +1,20 @@
-//! Mise en page : une ligne source = un galley ; la syntaxe est retirée du galley (ou atténuée si la
-//! sélection la touche) ; correspondance offset source ↔ caractère du galley par segments.
+//! Mise en page : une ligne source = un galley, construit à la demande (seules les lignes visibles
+//! ou visées par le caret sont mises en page) ; hauteurs mesurées gardées en cache, estimées sinon.
+//! La syntaxe est retirée du galley (ou atténuée si la sélection la touche) ; correspondance
+//! offset source ↔ caractère du galley par segments.
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::hash::Hasher;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use egui::text::{CCursor, LayoutJob, TextFormat};
-use egui::{Color32, FontId, Galley, Stroke, Ui, Vec2};
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use egui::{Color32, Context, FontId, Galley, Stroke, Vec2};
+use md_core::live::Sel;
+use md_core::live::syntax::{BOLD, CODE, ITAL, InlineCache, LINK, LineKind, STRIKE, Structure};
 
-use super::model::{LineCls, Sel, classify, fence, list_numbers};
 use crate::theme::Theme;
 
 /// Segment : plage source (octets absolus) ↔ plage du galley (caractères). Masqué : `disp` vide.
@@ -19,314 +25,339 @@ pub struct Seg {
     pub shown: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Kind {
-    Text,
-    Heading(u8),
-    Code { fence: bool },
-    Rule,
-}
-
-pub struct Line {
-    pub start: usize,
-    pub end: usize,
-    /// début (absolu) du texte mis en page ; avant : préfixe dessiné dans la gouttière
-    pub content: usize,
-    pub cls: LineCls,
-    /// numéro affiché d'un item de liste ordonnée (calculé, pas celui écrit dans la source)
-    pub num: Option<u64>,
-    pub kind: Kind,
-    /// syntaxe de la ligne visible (caret sur la ligne / dans le bloc de code)
-    pub revealed: bool,
+pub struct Built {
     pub galley: Arc<Galley>,
     pub segs: Vec<Seg>,
-    /// position du galley (relative au widget)
+}
+
+/// Position d'une ligne (relative au widget).
+#[derive(Clone, Debug)]
+pub struct LineView {
     pub x: f32,
     pub y: f32,
     pub pad_top: f32,
     pub h: f32,
+    /// syntaxe de la ligne visible (sélection sur la ligne / dans le bloc de code)
+    pub revealed: bool,
 }
 
-impl Line {
-    pub fn origin(&self) -> Vec2 {
-        Vec2::new(self.x, self.y + self.pad_top)
-    }
+const DIM: u8 = 32;
+const HIDE: u8 = 64;
+pub const QUOTE_W: f32 = 18.0;
+pub const LIST_W: f32 = 26.0;
 
-    /// Caractère du galley pour l'octet source `b` (dans `[start, end]`).
-    pub fn disp_of(&self, b: usize) -> usize {
-        for s in &self.segs {
-            if s.shown && s.src.start <= b && b <= s.src.end {
-                return s.disp.start + self_chars(&self.galley, s, b);
-            }
-        }
-        for s in &self.segs {
-            if s.src.start <= b && b < s.src.end {
-                return s.disp.start;
-            }
-        }
-        if b >= self.end { self.galley.end().index.0 } else { 0 }
-    }
-
-    /// Octet source pour le caractère `c` du galley (préférence : texte visible).
-    pub fn src_of(&self, c: usize) -> usize {
-        for s in &self.segs {
-            if s.shown && s.disp.start <= c && c <= s.disp.end {
-                let text = self.galley.job.text.as_str();
-                let db = char_to_byte(text, s.disp.start);
-                let de = char_to_byte(text, c);
-                return s.src.start + (de - db);
-            }
-        }
-        if c == 0 { self.content } else { self.end }
-    }
-}
-
-fn char_to_byte(s: &str, c: usize) -> usize {
-    s.char_indices().nth(c).map_or(s.len(), |(i, _)| i)
-}
-
-/// Nombre de caractères entre le début du segment visible et `b` (le texte du segment est identique à la source).
-fn self_chars(g: &Galley, s: &Seg, b: usize) -> usize {
-    let text = g.job.text.as_str();
-    let db = char_to_byte(text, s.disp.start);
-    text[db..db + (b - s.src.start).min(text.len() - db)].chars().count()
+/// Caches conservés d'une frame à l'autre.
+#[derive(Default)]
+pub struct Caches {
+    pub inline: InlineCache,
+    /// hauteur mesurée d'une ligne, par (texte, type, révélée, largeur…)
+    pub heights: HashMap<u64, f32>,
 }
 
 pub struct Layout {
-    pub lines: Vec<Line>,
+    pub text: Rc<str>,
+    pub st: Rc<Structure>,
+    pub views: Vec<LineView>,
     pub height: f32,
+    built: Vec<OnceCell<Built>>,
+    ctx: Context,
+    th: Theme,
+    sel: Option<Sel>,
+    width: f32,
+    caches: Rc<RefCell<Caches>>,
 }
 
-impl Layout {
-    /// Ligne contenant l'octet `b`.
-    pub fn line_of(&self, b: usize) -> usize {
-        self.lines.partition_point(|l| l.start <= b).saturating_sub(1)
-    }
-
-    /// Ligne sous l'ordonnée `y` (relative).
-    pub fn line_at_y(&self, y: f32) -> usize {
-        self.lines.partition_point(|l| l.y + l.h <= y).min(self.lines.len() - 1)
-    }
-
-    /// Octet source sous le point `p` (relatif au widget).
-    pub fn src_at(&self, p: Vec2) -> usize {
-        let l = &self.lines[self.line_at_y(p.y)];
-        let c = l.galley.cursor_from_pos(p - l.origin());
-        l.src_of(c.index.0)
-    }
-
-    /// Rectangle du caret (relatif) à l'octet `b`.
-    pub fn caret_rect(&self, b: usize) -> egui::Rect {
-        let l = &self.lines[self.line_of(b)];
-        let r = l.galley.pos_from_cursor(CCursor::new(l.disp_of(b)));
-        r.translate(l.origin())
-    }
-}
-
-const BOLD: u8 = 1;
-const ITAL: u8 = 2;
-const STRIKE: u8 = 4;
-const CODE: u8 = 8;
-const LINK: u8 = 16;
-const DIM: u8 = 32;
-const HIDE: u8 = 64;
-
-struct Span {
-    range: Range<usize>,
-    style: u8,
-    /// délimiteurs à masquer
-    marks: Vec<Range<usize>>,
-}
-
-/// Éléments inline (gras, italique, barré, liens, code) avec leurs délimiteurs.
-fn inline_spans(text: &str) -> Vec<Span> {
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
-    let mut out = vec![];
-    // pile : (style, début, fin, 1er enfant, fin du dernier enfant)
-    let mut stack: Vec<(u8, Range<usize>, Option<usize>, usize)> = vec![];
-    for (ev, r) in Parser::new_ext(text, opts).into_offset_iter() {
-        let child = |stack: &mut Vec<(u8, Range<usize>, Option<usize>, usize)>, r: &Range<usize>| {
-            if let Some(top) = stack.last_mut() {
-                top.2.get_or_insert(r.start);
-                top.3 = top.3.max(r.end);
-            }
-        };
-        match ev {
-            Event::Start(t) => {
-                let style = match t {
-                    Tag::Strong => BOLD,
-                    Tag::Emphasis => ITAL,
-                    Tag::Strikethrough => STRIKE,
-                    Tag::Link { .. } => LINK,
-                    _ => 0,
-                };
-                if style != 0 {
-                    child(&mut stack, &r);
-                    stack.push((style, r.clone(), None, r.start));
-                } else {
-                    // conteneur de bloc : n'est pas un enfant inline
-                }
-            }
-            Event::End(_) => {
-                if let Some(top) = stack.last()
-                    && top.1.end == r.end
-                    && top.1.start == r.start
-                {
-                    let (style, range, first, last) = stack.pop().unwrap();
-                    let (a, b) = match first {
-                        Some(f) => (f, last),
-                        None => (range.start, range.start),
-                    };
-                    let mut marks = vec![range.start..a];
-                    if b < range.end {
-                        marks.push(b..range.end);
-                    }
-                    out.push(Span { range: range.clone(), style, marks });
-                    child(&mut stack, &range);
-                }
-            }
-            Event::Code(_) => {
-                child(&mut stack, &r);
-                let s = &text[r.clone()];
-                let n = s.bytes().take_while(|&b| b == b'`').count();
-                let m = s.bytes().rev().take_while(|&b| b == b'`').count().min(n);
-                if n > 0 && r.len() >= n + m {
-                    out.push(Span {
-                        range: r.clone(),
-                        style: CODE,
-                        marks: vec![r.start..r.start + n, r.end - m..r.end],
-                    });
-                }
-            }
-            _ => child(&mut stack, &r),
-        }
-    }
-    out
-}
-
-pub struct Params<'a> {
-    pub text: &'a str,
+pub struct LayoutParams<'a> {
+    pub ctx: &'a Context,
+    pub text: Rc<str>,
+    pub st: Rc<Structure>,
     pub sel: Sel,
     pub focused: bool,
     pub width: f32,
     pub th: &'a Theme,
+    pub caches: Rc<RefCell<Caches>>,
 }
 
-pub const QUOTE_W: f32 = 18.0;
-pub const LIST_W: f32 = 26.0;
-
-pub fn build(ui: &Ui, p: &Params) -> Layout {
-    let th = p.th;
-    let text = p.text;
-    let spans = inline_spans(text);
-    // le caret ne révèle la syntaxe que si l'éditeur a le focus
-    let sel = if p.focused { Some(p.sel) } else { None };
-    let touches = |a: usize, b: usize| sel.is_some_and(|s| s.touches(a, b));
-
-    // bornes des lignes et blocs de code
-    let mut bounds = vec![];
-    let mut s = 0;
-    for l in text.split('\n') {
-        bounds.push(s..s + l.len());
-        s += l.len() + 1;
-    }
-    let mut code: Vec<Option<(usize, bool)>> = vec![None; bounds.len()]; // (n° du bloc, ligne de fence)
-    let mut blocks: Vec<Range<usize>> = vec![];
-    let mut open: Option<(char, usize, usize)> = None;
-    for (i, r) in bounds.iter().enumerate() {
-        let lt = &text[r.clone()];
-        match (open, fence(lt)) {
-            (None, Some((ch, n))) => {
-                open = Some((ch, n, i));
-                blocks.push(r.start..text.len());
-                code[i] = Some((blocks.len() - 1, true));
-            }
-            (Some((ch, n, _)), Some((c2, n2))) if c2 == ch && n2 >= n && lt.trim().chars().all(|c| c == ch) => {
-                let bi = blocks.len() - 1;
-                blocks[bi].end = r.end;
-                code[i] = Some((bi, true));
-                open = None;
-            }
-            (Some(_), _) => code[i] = Some((blocks.len() - 1, false)),
-            _ => {}
-        }
-    }
-
-    // spans par ligne (un span peut couvrir plusieurs lignes d'un paragraphe)
-    let mut per_line: Vec<Vec<usize>> = vec![vec![]; bounds.len()];
-    let line_of = |b: usize| bounds.partition_point(|r| r.start <= b).saturating_sub(1);
-    for (k, sp) in spans.iter().enumerate() {
-        for l in line_of(sp.range.start)..=line_of(sp.range.end.saturating_sub(1).max(sp.range.start)) {
-            per_line[l].push(k);
-        }
-    }
-
-    let nums = list_numbers(text);
-    let mut lines = Vec::with_capacity(bounds.len());
-    let mut y = 0.0;
-    for (i, r) in bounds.iter().enumerate() {
-        let lt = &text[r.clone()];
-        let on_line = touches(r.start, r.end);
-        let (cls, kind, revealed) = match code[i] {
-            Some((bi, f)) => {
-                let b = &blocks[bi];
-                (LineCls::default(), Kind::Code { fence: f }, touches(b.start, b.end))
-            }
-            None => {
-                let c = classify(lt);
-                let k = if c.rule {
-                    Kind::Rule
-                } else if let Some((h, _)) = c.heading {
-                    Kind::Heading(h)
-                } else {
-                    Kind::Text
-                };
-                (c, k, on_line)
-            }
+impl Layout {
+    pub fn new(p: LayoutParams) -> Self {
+        let n = p.st.lines.len();
+        let mut lay = Layout {
+            text: p.text,
+            st: p.st,
+            views: Vec::with_capacity(n),
+            height: 0.0,
+            built: (0..n).map(|_| OnceCell::new()).collect(),
+            ctx: p.ctx.clone(),
+            th: p.th.clone(),
+            sel: p.focused.then_some(p.sel),
+            width: p.width,
+            caches: p.caches,
         };
-        let content = r.start + cls.content;
+        let th = p.th;
+        let caches = lay.caches.clone();
+        let heights = &caches.borrow().heights;
+        for i in 0..n {
+            let revealed = lay.revealed(i);
+            let l = &lay.st.lines[i];
+            let mut x = l.cls.quote as f32 * QUOTE_W;
+            if let Some(li) = &l.cls.list {
+                x += li.indent as f32 * th.base * 0.45 + LIST_W;
+            }
+            if l.is_code() {
+                x = 8.0;
+            }
+            let pad_top = match l.kind {
+                LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
+                _ => 0.0,
+            };
+            let mut v = LineView { x, y: 0.0, pad_top, h: 0.0, revealed };
+            v.h = heights.get(&lay.height_key(i, &v)).copied().unwrap_or_else(|| lay.estimate(i, &v));
+            lay.views.push(v);
+        }
+        lay.place();
+        lay
+    }
+
+    fn revealed(&self, i: usize) -> bool {
+        let l = &self.st.lines[i];
+        match l.kind {
+            LineKind::Code { block, .. } => {
+                let b = &self.st.code_blocks[block];
+                self.touches(b.start, b.end)
+            }
+            _ => self.touches(l.start, l.end),
+        }
+    }
+
+    /// Même texte et même largeur, autre sélection : seules les lignes dont la révélation change
+    /// (ancienne et nouvelle sélection, blocs de code) sont remises en page.
+    pub fn reselect(mut self, sel: Sel, focused: bool) -> Layout {
+        let old = self.sel;
+        self.sel = focused.then_some(sel);
+        let lines_of = |s: Option<Sel>, st: &Structure| s.map(|s| st.line_of(s.min())..=st.line_of(s.max()));
+        let (ro, rn) = (lines_of(old, &self.st), lines_of(self.sel, &self.st));
+        let caches = self.caches.clone();
+        let heights = &caches.borrow().heights;
+        for i in 0..self.views.len() {
+            let rev = self.revealed(i);
+            let in_sel = ro.as_ref().is_some_and(|r| r.contains(&i)) || rn.as_ref().is_some_and(|r| r.contains(&i));
+            if rev != self.views[i].revealed || in_sel {
+                self.views[i].revealed = rev;
+                self.built[i] = OnceCell::new();
+                let v = &self.views[i];
+                let h = heights.get(&self.height_key(i, v)).copied().unwrap_or_else(|| self.estimate(i, v));
+                self.views[i].h = h;
+            }
+        }
+        self.place();
+        self
+    }
+
+    fn touches(&self, a: usize, b: usize) -> bool {
+        self.sel.is_some_and(|s| s.touches(a, b))
+    }
+
+    fn place(&mut self) {
+        let mut y = 0.0;
+        for v in &mut self.views {
+            v.y = y;
+            y += v.h;
+        }
+        self.height = y;
+    }
+
+    fn height_key(&self, i: usize, v: &LineView) -> u64 {
+        let l = &self.st.lines[i];
+        let mut h = Fx::default();
+        h.write(self.text[l.start..l.end].as_bytes());
+        let kind = match l.kind {
+            LineKind::Text => 1,
+            LineKind::Heading(n) => 10 + n as u64,
+            LineKind::Rule => 2,
+            LineKind::Blank => 3,
+            LineKind::Code { fence, .. } => 4 + fence as u64,
+        };
+        for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64] {
+            h.write_u64(x);
+        }
+        h.finish()
+    }
+
+    fn base_size(&self, i: usize) -> f32 {
+        match self.st.lines[i].kind {
+            LineKind::Heading(h) => self.th.heading_size(h as usize),
+            LineKind::Code { .. } => self.th.mono.size,
+            _ => self.th.base,
+        }
+    }
+
+    fn estimate(&self, i: usize, v: &LineView) -> f32 {
+        let l = &self.st.lines[i];
+        if matches!(l.kind, LineKind::Code { fence: true, .. }) && !v.revealed {
+            return 6.0;
+        }
+        let size = self.base_size(i);
+        let chars = self.text[l.content()..l.end].chars().count() as f32;
+        let rows = (chars * size * 0.5 / (self.width - v.x).max(40.0)).ceil().max(1.0);
+        v.pad_top + rows * size * 1.3 + self.pad_bottom(i)
+    }
+
+    fn pad_bottom(&self, i: usize) -> f32 {
+        match self.st.lines[i].kind {
+            LineKind::Heading(h) if h <= 2 => self.th.base * 0.3,
+            _ => 0.0,
+        }
+    }
+
+    /// Met en page les lignes de la plage verticale `y` (relative) et corrige les positions ;
+    /// recommence si les hauteurs mesurées déplacent la plage visible.
+    pub fn prepare(&mut self, y: Range<f32>) {
+        for _ in 0..4 {
+            let (a, b) = (self.line_at_y(y.start), self.line_at_y(y.end));
+            let mut moved = false;
+            for i in a..=b {
+                let h = self.measure(i);
+                if (h - self.views[i].h).abs() > 0.1 {
+                    self.views[i].h = h;
+                    moved = true;
+                }
+            }
+            if !moved {
+                return;
+            }
+            self.place();
+        }
+    }
+
+    /// Nombre de lignes déjà mises en page (tests de virtualisation).
+    pub fn built_count(&self) -> usize {
+        self.built.iter().filter(|c| c.get().is_some()).count()
+    }
+
+    fn measure(&self, i: usize) -> f32 {
+        let v = &self.views[i];
+        let h = v.pad_top + self.built(i).galley.size().y + self.pad_bottom(i);
+        self.caches.borrow_mut().heights.insert(self.height_key(i, v), h);
+        h
+    }
+
+    pub fn origin(&self, i: usize) -> Vec2 {
+        let v = &self.views[i];
+        Vec2::new(v.x, v.y + v.pad_top)
+    }
+
+    /// Ligne contenant l'octet `b`.
+    pub fn line_of(&self, b: usize) -> usize {
+        self.st.line_of(b)
+    }
+
+    /// Ligne sous l'ordonnée `y` (relative).
+    pub fn line_at_y(&self, y: f32) -> usize {
+        self.views.partition_point(|v| v.y + v.h <= y).min(self.views.len() - 1)
+    }
+
+    pub fn built(&self, i: usize) -> &Built {
+        self.built[i].get_or_init(|| self.build(i))
+    }
+
+    pub fn galley(&self, i: usize) -> &Arc<Galley> {
+        &self.built(i).galley
+    }
+
+    /// Caractère du galley pour l'octet source `b` de la ligne `i`.
+    pub fn disp_of(&self, i: usize, b: usize) -> usize {
+        let bl = self.built(i);
+        for s in &bl.segs {
+            if s.shown && s.src.start <= b && b <= s.src.end {
+                return s.disp.start + self.text[s.src.start..b].chars().count();
+            }
+        }
+        for s in &bl.segs {
+            if s.src.start <= b && b < s.src.end {
+                return s.disp.start;
+            }
+        }
+        if b >= self.st.lines[i].end { bl.galley.end().index.0 } else { 0 }
+    }
+
+    /// Octet source pour le caractère `c` du galley de la ligne `i` (préférence : texte visible).
+    pub fn src_of(&self, i: usize, c: usize) -> usize {
+        let bl = self.built(i);
+        for s in &bl.segs {
+            if s.shown && s.disp.start <= c && c <= s.disp.end {
+                let k = c - s.disp.start;
+                let seg = &self.text[s.src.clone()];
+                return s.src.start + seg.char_indices().nth(k).map_or(seg.len(), |(o, _)| o);
+            }
+        }
+        let l = &self.st.lines[i];
+        if c == 0 { l.content() } else { l.end }
+    }
+
+    /// Octet source sous le point `p` (relatif au widget).
+    pub fn src_at(&self, p: Vec2) -> usize {
+        let i = self.line_at_y(p.y);
+        let c = self.galley(i).cursor_from_pos(p - self.origin(i));
+        self.src_of(i, c.index.0)
+    }
+
+    /// Rectangle du caret (relatif) à l'octet `b`.
+    pub fn caret_rect(&self, b: usize) -> egui::Rect {
+        let i = self.line_of(b);
+        let r = self.galley(i).pos_from_cursor(CCursor::new(self.disp_of(i, b)));
+        r.translate(self.origin(i))
+    }
+
+    fn build(&self, i: usize) -> Built {
+        let th = &self.th;
+        let text = &*self.text;
+        let l = &self.st.lines[i];
+        let v = &self.views[i];
+        let content = l.content();
+        let revealed = v.revealed;
 
         // style par octet du contenu
-        let n = r.end - content;
+        let n = l.end - content;
         let mut st = vec![0u8; n];
         let mut set = |a: usize, b: usize, f: u8| {
-            let (a, b) = (a.max(content), b.min(r.end));
+            let (a, b) = (a.max(content), b.min(l.end));
             for x in a..b.max(a) {
                 st[x - content] |= f;
             }
         };
-        let base_dim = |k: &Kind| matches!(k, Kind::Code { fence: true });
-        match &kind {
-            Kind::Code { fence: true } => set(content, r.end, if revealed { DIM } else { HIDE }),
-            Kind::Rule => set(content, r.end, if revealed { DIM } else { HIDE }),
-            Kind::Heading(_) => {
-                let (_, me) = cls.heading.unwrap();
-                set(content, r.start + me, if revealed { DIM } else { HIDE });
-            }
+        let hide = if revealed { DIM } else { HIDE };
+        match &l.kind {
+            LineKind::Code { fence: true, .. } | LineKind::Rule => set(content, l.end, hide),
+            LineKind::Heading(_) => set(content, l.start + l.cls.heading.map_or(0, |h| h.1), hide),
             _ => {}
         }
-        if !matches!(kind, Kind::Code { .. }) {
-            for &k in &per_line[i] {
-                let sp = &spans[k];
-                set(sp.range.start, sp.range.end, sp.style);
-                let rev = touches(sp.range.start, sp.range.end);
-                for m in &sp.marks {
-                    set(m.start, m.end, if rev { DIM } else { HIDE });
+        if let Some(p) = l.para {
+            let pr = self.st.para_range(p);
+            let spans = self.caches.borrow_mut().inline.get(&text[pr.clone()]);
+            let off = pr.start;
+            for sp in spans.iter() {
+                let (a, b) = (sp.range.start + off, sp.range.end + off);
+                if a >= l.end || b <= content {
+                    continue;
+                }
+                set(a, b, sp.style);
+                let m = if self.touches(a, b) { DIM } else { HIDE };
+                for r in &sp.marks {
+                    set(r.start + off, r.end + off, m);
                 }
             }
         }
 
-        // format de base
-        let (size, color, mono) = match &kind {
-            Kind::Heading(h) => (th.heading_size(*h as usize), th.strong, false),
-            Kind::Code { .. } => (th.mono.size, th.text, true),
-            _ => (th.base, th.text, false),
-        };
-        let task_done = cls.list.as_ref().and_then(|l| l.task).is_some_and(|t| t.1);
+        // format
+        let size = self.base_size(i);
+        let mono = l.is_code();
+        let color = if matches!(l.kind, LineKind::Heading(_)) { th.strong } else { th.text };
+        let task_done = l.cls.list.as_ref().and_then(|x| x.task).is_some_and(|t| t.1);
+        let fence = matches!(l.kind, LineKind::Code { fence: true, .. });
         let fmt = |f: u8| {
             let code = mono || f & CODE != 0;
             let font = if code { FontId::monospace(if mono { size } else { size * 0.92 }) } else { FontId::proportional(size) };
-            let mut c = if f & DIM != 0 || base_dim(&kind) || task_done {
+            let c = if f & DIM != 0 || fence || task_done {
                 th.weak
             } else if f & LINK != 0 {
                 th.link
@@ -335,9 +366,6 @@ pub fn build(ui: &Ui, p: &Params) -> Layout {
             } else {
                 color
             };
-            if f & HIDE != 0 {
-                c = Color32::TRANSPARENT;
-            }
             TextFormat {
                 font_id: font,
                 color: c,
@@ -349,15 +377,8 @@ pub fn build(ui: &Ui, p: &Params) -> Layout {
             }
         };
 
-        // indentation (gouttière)
-        let mut x = cls.quote as f32 * QUOTE_W;
-        if let Some(l) = &cls.list {
-            x += l.indent as f32 * th.base * 0.45 + LIST_W;
-        }
-        let x = if matches!(kind, Kind::Code { .. }) { 8.0 } else { x };
-
         let mut job = LayoutJob::default();
-        job.wrap.max_width = (p.width - x - 4.0).max(40.0);
+        job.wrap.max_width = (self.width - v.x - 4.0).max(40.0);
         let mut segs = vec![];
         let mut dc = 0usize;
         let mut a = 0;
@@ -379,25 +400,37 @@ pub fn build(ui: &Ui, p: &Params) -> Layout {
             }
             a = b;
         }
-        let row_h = ui.fonts_mut(|f| f.row_height(&fmt(0).font_id));
-        let collapsed = matches!(kind, Kind::Code { fence: true } | Kind::Rule) && !revealed;
-        job.first_row_min_height = if collapsed && matches!(kind, Kind::Code { .. }) { 6.0 } else { row_h };
-        if job.text.is_empty() {
-            // section vide pour que le galley ait la hauteur de la police
-            job.append("", 0.0, fmt(0));
-        }
-        let galley = ui.painter().layout_job(job);
-        let pad_top = match kind {
-            Kind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
-            _ => 0.0,
-        };
-        let pad_bottom = match kind {
-            Kind::Heading(h) if h <= 2 => th.base * 0.3,
-            _ => 0.0,
-        };
-        let h = pad_top + galley.size().y + pad_bottom;
-        lines.push(Line { start: r.start, end: r.end, content, cls, num: nums.get(i).copied().flatten(), kind, revealed, galley, segs, x, y, pad_top, h });
-        y += h;
+        let galley = self.ctx.fonts_mut(|fo| {
+            let row_h = fo.row_height(&fmt(0).font_id);
+            job.first_row_min_height = if fence && !revealed { 6.0 } else { row_h };
+            if job.text.is_empty() {
+                job.append("", 0.0, fmt(0));
+            }
+            fo.layout_job(job)
+        });
+        Built { galley, segs }
     }
-    Layout { lines, height: y }
+}
+
+/// Hachage rapide (type FxHash) pour les clés du cache des hauteurs.
+#[derive(Default)]
+struct Fx(u64);
+
+impl Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut it = bytes.chunks_exact(8);
+        for c in &mut it {
+            self.write_u64(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        let mut last = [0u8; 8];
+        let r = it.remainder();
+        last[..r.len()].copy_from_slice(r);
+        self.write_u64(u64::from_le_bytes(last) ^ (r.len() as u64) << 56);
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
