@@ -53,6 +53,8 @@ pub struct Opts {
     /// sections repliées (rang global des titres) ; rang global du 1er titre du texte
     pub folded: Rc<std::collections::BTreeSet<usize>>,
     pub fold_base: usize,
+    /// mode source : toute la syntaxe visible, police à chasse fixe, ni widgets ni gouttière
+    pub source: bool,
 }
 
 /// Rôle d'une ligne vis-à-vis des blocs widgets.
@@ -210,6 +212,9 @@ impl Layout {
     }
 
     fn role(&self, i: usize) -> Role {
+        if self.opts.source {
+            return Role::Normal;
+        }
         if self.fold_by[i].is_some() {
             return Role::Hidden;
         }
@@ -248,10 +253,14 @@ impl Layout {
         if l.is_code() {
             x = 8.0;
         }
-        let pad_top = match l.kind {
+        let mut pad_top = match l.kind {
             LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
             _ => 0.0,
         };
+        if self.opts.source {
+            x = 4.0;
+            pad_top = 0.0;
+        }
         let role = self.role(i);
         let mut v = LineView { x, y: 0.0, pad_top, h: 0.0, revealed, role, extra: 0.0 };
         v.h = match role {
@@ -267,6 +276,9 @@ impl Layout {
     }
 
     fn revealed(&self, i: usize) -> bool {
+        if self.opts.source {
+            return true;
+        }
         let l = &self.st.lines[i];
         match l.kind {
             LineKind::Code { block, .. } => {
@@ -303,6 +315,9 @@ impl Layout {
     }
 
     fn touches(&self, a: usize, b: usize) -> bool {
+        if self.opts.source {
+            return true;
+        }
         self.sel.is_some_and(|s| s.touches(a, b))
     }
 
@@ -334,6 +349,9 @@ impl Layout {
     }
 
     fn base_size(&self, i: usize) -> f32 {
+        if self.opts.source {
+            return self.th.mono.size;
+        }
         match self.st.lines[i].kind {
             LineKind::Heading(h) => self.th.heading_size(h as usize),
             LineKind::Code { .. } => self.th.mono.size,
@@ -353,6 +371,9 @@ impl Layout {
     }
 
     fn pad_bottom(&self, i: usize) -> f32 {
+        if self.opts.source {
+            return 0.0;
+        }
         match self.st.lines[i].kind {
             LineKind::Heading(h) if h <= 2 => self.th.base * 0.3,
             _ => 0.0,
@@ -469,7 +490,7 @@ impl Layout {
             }
         }
         let l = &self.st.lines[i];
-        if c == 0 { l.content() } else { l.end }
+        if c == 0 { if self.opts.source { l.start } else { l.content() } } else { l.end }
     }
 
     /// Lien sous l'octet `b` : (destination, lien wiki).
@@ -497,7 +518,7 @@ impl Layout {
         let text = &*self.text;
         let l = &self.st.lines[i];
         let v = &self.views[i];
-        let content = l.content();
+        let content = if self.opts.source { l.start } else { l.content() };
         let revealed = v.revealed;
 
         // style par octet du contenu
@@ -563,13 +584,13 @@ impl Layout {
 
         // format
         let size = self.base_size(i);
-        let mono = l.is_code();
+        let mono = l.is_code() || self.opts.source;
         let color = match (&l.kind, callout) {
             (_, Some((c, _))) => c,
             (LineKind::Heading(_), _) => th.strong,
             _ => th.text,
         };
-        let task_done = l.cls.list.as_ref().and_then(|x| x.task).is_some_and(|t| t.1);
+        let task_done = !self.opts.source && l.cls.list.as_ref().and_then(|x| x.task).is_some_and(|t| t.1);
         let fence = matches!(l.kind, LineKind::Code { fence: true, .. });
         let fmt = |f: u16| {
             let (f8, link) = (f as u8, f & (LINK | WIKI) as u16 != 0);

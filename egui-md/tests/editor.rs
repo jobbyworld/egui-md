@@ -607,3 +607,36 @@ fn the_focused_editor_counts_as_a_text_field() {
     focus_start(&mut h);
     assert!(h.ctx.text_edit_focused());
 }
+
+/// Mode source : toute la syntaxe est éditable, le caret entre dans « - [ ] », pas de case ni de widget.
+#[test]
+fn source_mode_shows_and_edits_all_the_syntax() {
+    let mut h = harness("- [ ] tâche\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    h.state_mut().set_source_mode(true);
+    h.run();
+    assert!(h.state().is_source_mode());
+    focus_start(&mut h);
+    // le caret reste au tout début (pas de saut après le préfixe)
+    assert_eq!(h.state().doc.sel.head, 0);
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    type_text(&mut h, "x");
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    assert!(h.state().text().starts_with("- [x] tâche"), "{:?}", h.state().text());
+    h.snapshot("live_source_mode");
+    // retour au WYSIWYG : même texte
+    h.state_mut().set_source_mode(false);
+    h.run();
+    assert!(h.state().text().starts_with("- [x] tâche"));
+}
+
+#[test]
+fn scroll_offset_is_restored() {
+    let md: String = (0..300).map(|i| format!("Ligne {i}\n")).collect();
+    let mut h = harness(&md);
+    h.state_mut().set_scroll_offset(500.0);
+    h.run();
+    h.run();
+    assert!((h.state().scroll_offset() - 500.0).abs() < 1.0, "{}", h.state().scroll_offset());
+}

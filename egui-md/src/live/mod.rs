@@ -114,6 +114,9 @@ pub struct MarkdownEditor {
     bar_drawn: bool,
     /// faire défiler jusqu'au caret à la prochaine frame
     scroll_caret: bool,
+    /// défilement de la zone de `show` : dernier relevé, valeur à appliquer à la prochaine frame
+    scroll_offset: f32,
+    pending_scroll: Option<f32>,
 }
 
 /// Largeur de la marge des numéros de titres et des chevrons de repli.
@@ -179,7 +182,19 @@ impl MarkdownEditor {
             hit_cur: None,
             bar_drawn: false,
             scroll_caret: false,
+            scroll_offset: 0.0,
+            pending_scroll: None,
         }
+    }
+
+    /// Défilement vertical de la zone de `show` à la dernière frame (à garder dans l'historique de l'hôte).
+    pub fn scroll_offset(&self) -> f32 {
+        self.scroll_offset
+    }
+
+    /// Remet la zone de `show` à ce défilement à la prochaine frame (retour dans l'historique).
+    pub fn set_scroll_offset(&mut self, y: f32) {
+        self.pending_scroll = Some(y);
     }
 
     /// Ouvre la barre de recherche (Cmd+F).
@@ -353,8 +368,25 @@ impl MarkdownEditor {
         self.lay = None;
     }
 
+    /// Mode source : toute la syntaxe visible en police à chasse fixe, sans widgets ni gouttière
+    /// (même texte, même annulation, même recherche ; comme le « mode source » d'Obsidian).
+    pub fn set_source_mode(&mut self, on: bool) {
+        if on != self.opts.source {
+            self.opts.source = on;
+            self.lay = None;
+            self.table_edit = None;
+        }
+    }
+
+    pub fn is_source_mode(&self) -> bool {
+        self.opts.source
+    }
+
     /// Largeur de la marge (numéros de titres, chevrons).
     fn gutter(&self) -> f32 {
+        if self.opts.source {
+            return 0.0;
+        }
         (if self.opts.heading_numbers { NUMBERS_W } else { 0.0 }) + if self.opts.fold_sections { CHEVRON_W } else { 0.0 }
     }
 
@@ -471,7 +503,7 @@ impl MarkdownEditor {
     fn key(&self, f: &Frame) -> LayKey {
         let reveal = f.focused;
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(&(self.opts.folded.as_ref(), self.opts.fold_base, self.opts.margin_numbers, self.opts.fold_sections), &mut h);
+        std::hash::Hash::hash(&(self.opts.folded.as_ref(), self.opts.fold_base, self.opts.margin_numbers, self.opts.fold_sections, self.opts.source), &mut h);
         let opts = std::hash::Hasher::finish(&h);
         (self.doc.version, self.doc.sel, reveal, f.width.to_bits(), f.th.base.to_bits(), f.th.dark, self.opts.heading_numbers, opts)
     }
@@ -512,12 +544,17 @@ impl MarkdownEditor {
             self.bar_drawn = true;
         }
         let mut out = None;
-        let scrolled = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(self.id_salt.with("scroll")).show(ui, |ui| {
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(self.id_salt.with("scroll"));
+        if let Some(y) = self.pending_scroll.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        let scrolled = area.show(ui, |ui| {
             out = Some(self.show_flow(ui));
         });
+        self.scroll_offset = scrolled.state.clamped_offset().y;
         if self.floating_toc {
             let items = self.toc_items.clone();
-            if let Some(k) = self.toc.show(ui, scrolled.inner_rect, scrolled.state.offset().y, &items) {
+            if let Some(k) = self.toc.show(ui, scrolled.inner_rect, self.scroll_offset, &items) {
                 self.scroll_to = items.get(k).map(|t| t.index);
                 ui.ctx().request_repaint();
             }
@@ -549,7 +586,7 @@ impl MarkdownEditor {
             }
         }
         self.sync_folds();
-        self.opts.margin_numbers = self.opts.heading_numbers;
+        self.opts.margin_numbers = self.opts.heading_numbers && !self.opts.source;
         let th = Theme::from_ui(ui);
         let id = ui.make_persistent_id(self.id_salt);
         // colonne de contenu et marge
@@ -581,7 +618,7 @@ impl MarkdownEditor {
         let hover_link = resp.hover_pos().and_then(|p| lay.link_at(lay.src_at((p - origin).to_vec2())));
         if resp.hovered() {
             // main : lien suivable, ou case à cocher cliquable
-            let over_task = resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
+            let over_task = !self.opts.source && resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
             let icon = if (follow && hover_link.is_some()) || over_task { CursorIcon::PointingHand } else { CursorIcon::Text };
             ui.ctx().set_cursor_icon(icon);
         }
@@ -600,7 +637,7 @@ impl MarkdownEditor {
         // la cellule visée : à l'appui on ne fait rien (le caret n'entre pas dans la table), l'édition
         // commence au relâchement (un clic terminé hors du champ lui retirerait le focus)
         let over_table = match pointer {
-            Some(p) if resp.hovered() && !in_table && !shift && !follow => table_hit(&lay, p - origin, &th, ui),
+            Some(p) if resp.hovered() && !in_table && !shift && !follow && !self.opts.source => table_hit(&lay, p - origin, &th, ui),
             _ => None,
         };
         let table_target = if resp.clicked() { over_table.clone() } else { None };
@@ -625,7 +662,7 @@ impl MarkdownEditor {
                     }
                 }
             } else if pressed && resp.hovered() && !in_table && over_table.is_none() {
-                let task = task_hit(&lay, local, &th);
+                let task = if self.opts.source { None } else { task_hit(&lay, local, &th) };
                 if let Some(at) = task {
                     commands::toggle_task(&mut self.doc, at, now);
                 } else if let (true, Some((url, wiki))) = (follow, hover_link.clone()) {
@@ -720,7 +757,7 @@ impl MarkdownEditor {
             // le caret ne reste jamais dans un préfixe dessiné dans la gouttière
             let st = self.structure();
             let s = self.doc.sel;
-            let head = st.clamp_gutter(s.head);
+            let head = if self.opts.source { s.head } else { st.clamp_gutter(s.head) };
             self.doc.sel = Sel::new(if s.is_empty() { head } else { s.anchor }, head);
             kl = self.layout(&f, Some(kl));
             // caret dans une section repliée : elle se déplie (on ne tape pas dans du texte invisible)
@@ -816,6 +853,14 @@ impl MarkdownEditor {
             out.links.extend(sl.links);
         }
         out.headings.sort_by(|a, b| a.y.total_cmp(&b.y));
+        // sommaire de l'hôte (positions à l'écran de ce rendu)
+        self.toc_items.clear();
+        for (i, l) in lay.st.lines.iter().enumerate() {
+            if let (Some(no), Some(gi)) = (&l.heading_no, lay.heading_index(i)) {
+                let y = rect.min.y + lay.views[i].y;
+                self.toc_items.push(TocItem { index: gi, depth: no.matches('.').count(), number: no.clone(), text: heading_text(&lay.text[l.start..l.end]), y });
+            }
+        }
         out
     }
 
@@ -1023,7 +1068,7 @@ impl MarkdownEditor {
             }
             // callout : fond teinté et barre de couleur ; code : langage en haut à droite
             let mut callout = None;
-            if let Some(k) = l.widget {
+            if let (false, Some(k)) = (self.opts.source, l.widget) {
                 let w = &lay.st.widgets[k];
                 match &w.kind {
                     WidgetKind::Callout { ty, .. } => {
@@ -1039,7 +1084,7 @@ impl MarkdownEditor {
                 }
             }
             // marge : numéro de section et chevron de repli des titres
-            if let (LineKind::Heading(level), Some(no)) = (&l.kind, &l.heading_no) {
+            if let (false, LineKind::Heading(level), Some(no)) = (self.opts.source, &l.kind, &l.heading_no) {
                 let cy = o.y + row0;
                 if self.opts.margin_numbers && !self.exporting {
                     let font = FontId::proportional((th.heading_size(*level as usize) * 0.62).max(th.base * 0.8));
@@ -1064,7 +1109,8 @@ impl MarkdownEditor {
                     r.on_hover_cursor(CursorIcon::PointingHand);
                 }
             }
-            for q in (callout.is_some() as usize)..l.cls.quote {
+            let quote_bars = if self.opts.source { 0 } else { l.cls.quote };
+            for q in (callout.is_some() as usize)..quote_bars {
                 let x = rect.min.x + q as f32 * QUOTE_W + 4.0;
                 painter.line_segment([pos2(x, top), pos2(x, top + v.h)], Stroke::new(3.0, th.weak.gamma_multiply(0.6)));
             }
@@ -1072,7 +1118,7 @@ impl MarkdownEditor {
                 let y = top + v.h * 0.5;
                 painter.line_segment([pos2(o.x, y), pos2(rect.max.x, y)], Stroke::new(1.0, th.weak));
             }
-            if let Some(li) = &l.cls.list {
+            if let (false, Some(li)) = (self.opts.source, &l.cls.list) {
                 let cy = o.y + row0;
                 let cx = o.x - 12.0;
                 match (&li.task, &li.marker) {
@@ -1192,7 +1238,11 @@ impl MarkdownEditor {
                 } else if word {
                     if left { word_left(t, head) } else { word_right(t, head) }
                 } else {
-                    commands::step(t, &st, head, left)
+                    if self.opts.source {
+                        if left { prev_char(t, head) } else { md_core::live::commands::next_char(t, head) }
+                    } else {
+                        commands::step(t, &st, head, left)
+                    }
                 };
                 go(&mut self.doc, p, m.shift);
                 self.desired_x = None;
