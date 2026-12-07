@@ -7,6 +7,7 @@
 //! mise en page (virtualisée), l'entrée (souris, clavier, IME, presse-papiers) et le rendu.
 
 mod layout;
+mod widgets;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,10 +21,12 @@ use md_core::live::commands::{self, prev_char, word_at, word_left, word_right};
 use md_core::live::syntax::{LineKind, Marker, Structure};
 use md_core::live::{Doc, EditKind, Sel};
 
-use layout::{Caches, Layout, LayoutParams, Opts, QUOTE_W};
+use layout::{Caches, Layout, LayoutParams, Opts, QUOTE_W, Role};
+use md_core::live::syntax::WidgetKind;
+use widgets::{Env, WidgetState};
 
 use crate::theme::Theme;
-use crate::{StaticHeading, StaticLayout, StaticLink};
+use crate::{EmbedHost, IncludeResolver, StaticHeading, StaticLayout, StaticLink};
 
 pub use md_core::live as model;
 
@@ -54,6 +57,14 @@ pub struct LiveEditor {
     lay: Option<(LayKey, Layout)>,
     read_only: bool,
     opts: Opts,
+    ws: WidgetState,
+    pub(crate) base_dir: Option<std::path::PathBuf>,
+    document_path: Option<std::path::PathBuf>,
+    pub(crate) embed: Option<Rc<dyn EmbedHost>>,
+    pub(crate) resolver: Option<IncludeResolver>,
+    vars: std::collections::HashMap<String, String>,
+    /// rendu statique en cours (export) : widgets rendus de façon synchrone
+    exporting: bool,
 }
 
 /// Contexte de mise en page d'une frame.
@@ -76,8 +87,44 @@ impl LiveEditor {
             st: None,
             lay: None,
             read_only: false,
-            opts: Opts::default(),
+            opts: Opts { hl: Some(shared_highlighter()), ..Default::default() },
+            ws: WidgetState::default(),
+            base_dir: None,
+            document_path: None,
+            embed: None,
+            resolver: None,
+            vars: Default::default(),
+            exporting: false,
         }
+    }
+
+    /// Dossier des chemins relatifs (images).
+    pub fn set_base_dir(&mut self, dir: impl Into<std::path::PathBuf>) {
+        self.base_dir = Some(dir.into());
+    }
+
+    /// Fichier du document : sert de dossier de base et est transmis aux inclusions de l'hôte.
+    pub fn set_document_path(&mut self, path: impl Into<std::path::PathBuf>) {
+        let p = path.into();
+        if let Some(d) = p.parent() {
+            self.base_dir = Some(d.to_path_buf());
+        }
+        self.document_path = Some(p);
+    }
+
+    /// Contenu des notes incluses par `![[note]]` / `![[note#section]]`.
+    pub fn set_include_resolver(&mut self, f: impl Fn(&str) -> Option<String> + 'static) {
+        self.resolver = Some(std::sync::Arc::new(f));
+    }
+
+    /// Widget des inclusions de format étendu (`![[x.vues]]`, `![[x.base]]`).
+    pub fn set_embed_host(&mut self, host: impl EmbedHost + 'static) {
+        self.embed = Some(Rc::new(host));
+    }
+
+    /// Variable de contexte transmise aux inclusions de l'hôte.
+    pub fn set_variable(&mut self, name: &str, value: &str) {
+        self.vars.insert(name.to_string(), value.to_string());
     }
 
     /// Lecture seule : pas de caret ni de syntaxe révélée ; sélection et copie possibles ;
@@ -160,6 +207,8 @@ impl LiveEditor {
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> LiveOutput {
+        #[cfg(feature = "svg-text")]
+        crate::svgtext::install(ui.ctx());
         let th = Theme::from_ui(ui);
         let id = ui.make_persistent_id(self.id_salt);
         let width = ui.available_width();
@@ -298,14 +347,20 @@ impl LiveEditor {
 
         let first = kl.1.line_at_y(clip.min.y - origin.y);
         let last = kl.1.line_at_y(clip.max.y - origin.y);
-        self.paint(ui, &kl.1, rect, &th, first..=last, focused, moved);
-        self.lay = Some(kl);
+        let dirty = self.paint(ui, &kl.1, rect, &th, first..=last, focused, moved);
+        // un widget a pris une autre hauteur que prévu : nouvelle mise en page à la prochaine frame
+        self.lay = if dirty { None } else { Some(kl) };
+        if dirty {
+            ui.ctx().request_repaint();
+        }
         LiveOutput { changed, response: resp, link_clicked, wikilink_clicked }
     }
 
     /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
     /// de l'`ui` : point d'entrée de l'export PDF. Renvoie la position des titres et des liens.
     pub fn show_static(&mut self, ui: &mut Ui) -> StaticLayout {
+        #[cfg(feature = "svg-text")]
+        crate::svgtext::install(ui.ctx());
         let th = Theme::from_ui(ui);
         let width = ui.available_width();
         let (st, text) = self.sync_structure();
@@ -323,7 +378,13 @@ impl LiveEditor {
         lay.prepare(0.0..f32::INFINITY);
         let (rect, _) = ui.allocate_exact_size(vec2(width, lay.height), Sense::hover());
         let n = lay.views.len();
-        self.paint(ui, &lay, rect, &th, 0..=n - 1, false, false);
+        self.exporting = true;
+        let dirty = self.paint(ui, &lay, rect, &th, 0..=n - 1, false, false);
+        self.exporting = false;
+        if dirty {
+            // hauteurs des widgets apprises : l'appel suivant sera exact
+            ui.ctx().request_repaint();
+        }
         let origin = rect.min.to_vec2();
         let mut out = StaticLayout { height: lay.height, ..Default::default() };
         for i in 0..n {
@@ -335,6 +396,9 @@ impl LiveEditor {
                 let text: String = b.segs.iter().filter(|s| s.shown).map(|s| &lay.text[s.src.clone()]).collect();
                 out.headings.push(StaticHeading { level, text: text.trim().to_string(), y: o.y - rect.min.y });
             }
+            if matches!(lay.views[i].role, Role::Hidden | Role::WidgetTop(_)) {
+                continue;
+            }
             let b = lay.built(i);
             for (r, url, _) in &b.links {
                 for rr in range_rects(&lay, i, r.start, r.end) {
@@ -345,23 +409,71 @@ impl LiveEditor {
         out
     }
 
+    /// Dessine les lignes ; renvoie vrai si un widget a pris une autre hauteur que celle prévue.
     #[allow(clippy::too_many_arguments)]
-    fn paint(&self, ui: &Ui, lay: &Layout, rect: Rect, th: &Theme, lines: std::ops::RangeInclusive<usize>, focused: bool, moved: bool) {
+    fn paint(&mut self, ui: &mut Ui, lay: &Layout, rect: Rect, th: &Theme, lines: std::ops::RangeInclusive<usize>, focused: bool, moved: bool) -> bool {
         let painter = ui.painter_at(rect.expand(2.0));
         let origin = rect.min.to_vec2();
         let sel = self.doc.sel;
         let width = rect.width();
+        let mut dirty = false;
         for i in lines {
             let l = &lay.st.lines[i];
             let v = &lay.views[i];
-            let o = origin + lay.origin(i);
+            if v.role == Role::Hidden {
+                continue;
+            }
             let top = origin.y + v.y;
+            // widget (à la place des lignes, ou en aperçu sous la source)
+            if let Some((k, wr)) = lay.widget_rect(i) {
+                let w = &lay.st.widgets[k];
+                let env = Env {
+                    th,
+                    base_dir: self.base_dir.as_deref(),
+                    document_path: self.document_path.as_deref(),
+                    embed: self.embed.as_ref(),
+                    resolver: self.resolver.as_ref(),
+                    vars: &self.vars,
+                    read_only: self.read_only,
+                    sync: self.exporting,
+                    heading_numbers: self.opts.heading_numbers,
+                };
+                let wr = wr.translate(origin);
+                let id = egui::Id::new(("live_widget", self.id_salt, k));
+                let h = widgets::show(ui, &mut self.ws, &env, &w.kind, &lay.text[w.range.clone()], wr, id);
+                dirty |= lay.record_widget_h(k, h, wr.height());
+                if focused && sel.min() <= w.range.start && sel.max() >= w.range.end && !sel.is_empty() && v.role != Role::Preview(k) {
+                    painter.rect_filled(wr, 2.0, th.sel_fill);
+                }
+                if let Role::WidgetTop(_) = v.role {
+                    continue;
+                }
+            }
+            let o = origin + lay.origin(i);
             let g = lay.galley(i);
             let row0 = g.rows.first().map_or(g.size().y * 0.5, |r| r.rect().center().y);
+            let line_h = v.h - v.extra;
             if l.is_code() {
-                painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, v.h)), 0.0, th.code_bg);
+                painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, th.code_bg);
             }
-            for q in 0..l.cls.quote {
+            // callout : fond teinté et barre de couleur ; code : langage en haut à droite
+            let mut callout = None;
+            if let Some(k) = l.widget {
+                let w = &lay.st.widgets[k];
+                match &w.kind {
+                    WidgetKind::Callout { ty, .. } => {
+                        let (c, _) = crate::blocks::callout_style(ty);
+                        painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(0.12));
+                        painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
+                        callout = Some(c);
+                    }
+                    WidgetKind::Code { lang } if i == w.lines.start + 1 && !lang.is_empty() => {
+                        painter.text(pos2(rect.max.x - 6.0, top + 2.0), Align2::RIGHT_TOP, lang, FontId::proportional(th.base * 0.75), th.weak);
+                    }
+                    _ => {}
+                }
+            }
+            for q in (callout.is_some() as usize)..l.cls.quote {
                 let x = rect.min.x + q as f32 * QUOTE_W + 4.0;
                 painter.line_segment([pos2(x, top), pos2(x, top + v.h)], Stroke::new(3.0, th.weak.gamma_multiply(0.6)));
             }
@@ -403,6 +515,7 @@ impl LiveEditor {
                 painter.line_segment([pos2(o.x + ga.min.x, y), pos2(o.x + gb.min.x, y)], Stroke::new(1.5, th.text));
             }
         }
+        let _ = &mut dirty;
 
         if focused && !self.read_only {
             let cr = lay.caret_rect(sel.head).translate(origin);
@@ -421,6 +534,7 @@ impl LiveEditor {
                 })
             });
         }
+        dirty
     }
 
     fn ime(&mut self, ime: ImeEvent, now: f64) {
@@ -553,6 +667,15 @@ impl LiveEditor {
         let c = tg.cursor_from_pos(vec2(x - lay.views[target].x, y));
         lay.src_of(target, c.index.0)
     }
+}
+
+thread_local! {
+    static HIGHLIGHTER: Rc<crate::code::Highlighter> = Rc::new(crate::code::Highlighter::default());
+}
+
+/// Coloration syntaxique partagée (le chargement des définitions syntect est coûteux).
+fn shared_highlighter() -> Rc<crate::code::Highlighter> {
+    HIGHLIGHTER.with(Rc::clone)
 }
 
 fn row_edge(lay: &Layout, b: usize, start: bool) -> usize {

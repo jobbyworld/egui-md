@@ -33,6 +33,24 @@ fn main() {
 }
 ```
 
+## Widgets
+
+> [!tip] Callout
+> Le caret dans le callout fait réapparaître `> [!tip]`.
+
+| Format | Rendu | Note |
+|:--|:-:|--:|
+| **gras** | oui | 1 |
+| `code` | oui | 22 |
+
+```mermaid
+graph LR
+  Source --> Rendu
+  Rendu --> PDF
+```
+
+![[Autre note#Section]]
+
 Accents : été, cœur, ça, naïve — essayez ^ puis e (touche morte), ou un IME.
 ";
 
@@ -103,6 +121,17 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 800.0]),
             ..Default::default()
         },
-        Box::new(move |_| Ok(Box::new(App { ed: LiveEditor::new(&text), path, show_source: true, read_only: false, numbers: false, last_link: String::new() }))),
+        Box::new(move |cc| {
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            let mut ed = LiveEditor::new(&text);
+            if let Some(p) = &path {
+                ed.set_document_path(p);
+            }
+            ed.set_include_resolver(|name| {
+                (name == "Autre note").then(|| "# Autre note\n\n## Section\n\nContenu **inclus** depuis une autre note.\n".to_string())
+            });
+            ed.set_wiki_exists(|t| t.starts_with("Autre note"));
+            Ok(Box::new(App { ed, path, show_source: true, read_only: false, numbers: false, last_link: String::new() }))
+        }),
     )
 }

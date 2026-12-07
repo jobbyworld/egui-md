@@ -22,7 +22,7 @@ pub enum Rendered {
     Err(String),
 }
 
-fn hash_of<T: Hash>(t: T) -> u64 {
+pub(crate) fn hash_of<T: Hash>(t: T) -> u64 {
     let mut h = DefaultHasher::new();
     t.hash(&mut h);
     h.finish()
@@ -85,7 +85,7 @@ pub fn image_uri(src: &str, base: Option<&std::path::Path>) -> String {
 }
 
 /// Affiche l'image, ou la raison précise de l'échec du chargement/décodage.
-fn add_image(ui: &mut Ui, img: egui::Image<'_>, w: f32, tint: Color32, scroll: bool) {
+pub(crate) fn add_image(ui: &mut Ui, img: egui::Image<'_>, w: f32, tint: Color32, scroll: bool) {
     let size = egui::vec2(w, 560.0);
     // défilement : taille naturelle (échelle 1) ; sinon mise à l'échelle dans la largeur
     let img = if scroll {
@@ -179,12 +179,12 @@ pub fn show_image(
 // ---------------------------------------------------------------- Mermaid
 
 #[cfg(not(feature = "mermaid"))]
-fn render_mermaid(_src: &str, _theme: &str) -> Rendered {
+pub(crate) fn render_mermaid(_src: &str, _theme: &str) -> Rendered {
     Rendered::Err("rendu Mermaid désactivé (feature `mermaid`)".into())
 }
 
 #[cfg(feature = "mermaid")]
-fn render_mermaid(src: &str, theme: &str) -> Rendered {
+pub(crate) fn render_mermaid(src: &str, theme: &str) -> Rendered {
     let theme = mermaid_svg::Theme::by_name(theme).unwrap_or_default();
     // un diagramme mal formé ne doit jamais faire tomber l'éditeur
     let src = src.to_string();
@@ -393,7 +393,7 @@ pub fn substitute(
 
 /// `![[cible#section|alias]]` → (cible, section/bloc)
 /// Largeur et hauteur demandées par `![[a.png|200]]` ou `![[a.png|200x100]]`
-fn embed_size(source: &str) -> (Option<f32>, Option<f32>) {
+pub(crate) fn embed_size(source: &str) -> (Option<f32>, Option<f32>) {
     let Some(t) = source.trim().strip_prefix("![[").and_then(|t| t.strip_suffix("]]")) else { return (None, None) };
     let Some((_, spec)) = t.split_once('|') else { return (None, None) };
     let spec = spec.trim();

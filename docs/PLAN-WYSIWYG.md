@@ -131,6 +131,17 @@ module séparé), pour ne jamais casser la démo.
   l'ancien `MarkdownEditor::show_static`, utilisé par le crate `egui-md-pdf`), **Alt+↑ / Alt+↓** : déplace les
   lignes sélectionnées (une étape d'annulation, la sélection suit).
 
+- **Phase 3 — FAIT (1re passe)** : blocs widgets détectés dans `Structure::widgets` (code, Mermaid, image seule
+  sur sa ligne `![alt|400](src)`, inclusion `![[cible|taille]]`, table GFM, callout `> [!type]± titre`).
+  Hors sélection, image / Mermaid / table / inclusion **remplacent** leurs lignes ; caret dedans : la source
+  réapparaît, avec l'aperçu dessous (image, Mermaid, inclusion). Code coloré (syntect, `Highlighter` partagé)
+  avec le langage en haut à droite ; callouts teintés (titre par défaut si vide, repliés `-` tant que le
+  caret n'y est pas). Mermaid rendu en arrière-plan (synchrone dans `show_static`). Inclusions : notes
+  Markdown (résolveur, section, garde anti-cycle, rendu statique imbriqué), images, formats de l'hôte
+  (`EmbedHost`). Hauteurs des widgets mesurées et gardées en cache.
+  Reste : édition des tables cellule par cellule, repli des callouts au clic, décalage des titres et
+  numérotation continue dans les inclusions, frontmatter (panneau de propriétés), images collées.
+
 **Exigence permanente** : tout nouveau widget (phase 3 : images, tables, callouts, Mermaid, code coloré,
 inclusions…) doit aussi se rendre en lecture seule et dans `show_static` (export PDF : pas d'état d'édition,
 pas de cadre de source, hauteur exacte).

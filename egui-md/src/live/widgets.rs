@@ -1,0 +1,348 @@
+//! Widgets qui remplacent des lignes source quand la sélection ne les touche pas : image, Mermaid,
+//! table, inclusion `![[…]]` (note Markdown, image, format de l'hôte). Chacun se dessine dans un
+//! rectangle donné et renvoie la hauteur réellement utilisée (gardée en cache par la mise en page).
+//! Ils servent aussi au rendu statique (export PDF) : aucun état d'édition.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, FontId, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
+use md_core::live::syntax::{BOLD, CODE, ITAL, LINK, MARK, STRIKE, WIKI, WidgetKind, inline_spans};
+
+use crate::media::{MermaidChan, Rendered, add_image, embed_height, extract, hash_of, image_uri, render_mermaid};
+use crate::table::{self, Align};
+use crate::theme::Theme;
+use crate::{EmbedCtx, EmbedHost, IncludeResolver};
+
+/// État des widgets conservé entre les frames (rendus Mermaid, éditeurs des notes incluses).
+#[derive(Default)]
+pub struct WidgetState {
+    mermaid: HashMap<u64, Rendered>,
+    pending: HashSet<u64>,
+    chan: MermaidChan,
+    subs: HashMap<String, super::LiveEditor>,
+}
+
+/// Contexte fourni par l'éditeur.
+pub struct Env<'a> {
+    pub th: &'a Theme,
+    pub base_dir: Option<&'a Path>,
+    pub document_path: Option<&'a Path>,
+    pub embed: Option<&'a Rc<dyn EmbedHost>>,
+    pub resolver: Option<&'a IncludeResolver>,
+    pub vars: &'a HashMap<String, String>,
+    pub read_only: bool,
+    /// rendu synchrone (export) : pas de rendu Mermaid en arrière-plan
+    pub sync: bool,
+    pub heading_numbers: bool,
+}
+
+thread_local! {
+    /// profondeur d'inclusion en cours (garde anti-cycle)
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+const MAX_DEPTH: usize = 3;
+const IMAGE_EXT: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+
+/// Estimation de la hauteur avant le premier rendu.
+pub fn estimate(kind: &WidgetKind, src: &str, th: &Theme) -> f32 {
+    match kind {
+        WidgetKind::Image { height: Some(h), .. } => *h,
+        WidgetKind::Image { width: Some(w), .. } => w * 0.6,
+        WidgetKind::Table => src.lines().count().saturating_sub(1) as f32 * th.base * 1.7 + 8.0,
+        WidgetKind::Embed { .. } => 120.0,
+        _ => 200.0,
+    }
+}
+
+/// Le widget remplace-t-il ses lignes (sinon : les lignes restent, stylées) ?
+pub fn replaces(kind: &WidgetKind) -> bool {
+    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. })
+}
+
+/// Aperçu sous la source quand le widget est en cours d'édition (comme Obsidian).
+pub fn previews(kind: &WidgetKind) -> bool {
+    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Embed { .. })
+}
+
+/// Dessine le widget dans `rect` (hauteur indicative) ; renvoie la hauteur utilisée.
+pub fn show(ui: &mut Ui, ws: &mut WidgetState, env: &Env, kind: &WidgetKind, src: &str, rect: Rect, id: egui::Id) -> f32 {
+    let r = ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(id), |ui| {
+        ui.set_width(rect.width());
+        match kind {
+            WidgetKind::Image { src: s, width, .. } => image(ui, env, s, *width),
+            WidgetKind::Mermaid => mermaid(ui, ws, env, src),
+            WidgetKind::Table => table(ui, env, src),
+            WidgetKind::Embed { target, .. } => embed(ui, ws, env, target, src, id),
+            _ => {}
+        }
+    });
+    r.response.rect.height().max(4.0)
+}
+
+fn image(ui: &mut Ui, env: &Env, src: &str, width: Option<f32>) {
+    let uri = image_uri(src, env.base_dir);
+    let w = width.unwrap_or(ui.available_width()).min(ui.available_width());
+    add_image(ui, egui::Image::new(uri), w, Color32::WHITE, false);
+}
+
+/// Corps d'un bloc ```` ```mermaid ```` (sans les fences).
+fn fenced_body(src: &str) -> &str {
+    let after = src.split_once('\n').map_or("", |x| x.1);
+    match after.rfind('\n') {
+        Some(i) if after[i + 1..].trim_start().starts_with(['`', '~']) => &after[..i],
+        _ if after.trim_start().starts_with(['`', '~']) => "",
+        _ => after,
+    }
+}
+
+fn mermaid(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str) {
+    while let Ok((k, r)) = ws.chan.rx.try_recv() {
+        ws.pending.remove(&k);
+        ws.mermaid.insert(k, r);
+    }
+    let body = fenced_body(src).to_string();
+    let theme = if env.th.dark { "dark" } else { "default" };
+    let key = hash_of((&body, theme));
+    if !ws.mermaid.contains_key(&key) {
+        if env.sync || cfg!(target_arch = "wasm32") {
+            ws.mermaid.insert(key, render_mermaid(&body, theme));
+        } else if ws.pending.insert(key) {
+            let tx = ws.chan.tx.clone();
+            let ctx = ui.ctx().clone();
+            let theme = theme.to_string();
+            std::thread::spawn(move || {
+                let _ = tx.send((key, render_mermaid(&body, &theme)));
+                ctx.request_repaint();
+            });
+        }
+    }
+    if ws.mermaid.len() > 128 {
+        ws.mermaid.retain(|k, _| *k == key);
+    }
+    match ws.mermaid.get(&key) {
+        Some(Rendered::Ok(svg)) => {
+            let img = egui::Image::from_bytes(format!("bytes://mermaid-{key:x}.svg"), egui::load::Bytes::Shared(svg.clone()));
+            add_image(ui, img, ui.available_width(), Color32::WHITE, false);
+        }
+        Some(Rendered::Err(e)) => {
+            ui.label(RichText::new(format!("⚠ Mermaid : {e}")).small().color(Color32::from_rgb(230, 90, 90)));
+        }
+        None => {
+            ui.spinner();
+        }
+    }
+}
+
+/// Texte d'une cellule : éléments inline stylés, syntaxe retirée.
+pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> LayoutJob {
+    let n = s.len();
+    let mut st = vec![0u16; n];
+    for sp in inline_spans(s) {
+        for b in sp.range.clone() {
+            st[b] |= sp.style as u16;
+        }
+        for m in &sp.marks {
+            for b in m.clone() {
+                st[b] |= 1 << 9;
+            }
+        }
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    let mut a = 0;
+    while a < n {
+        let f = st[a];
+        let mut b = a + 1;
+        while b < n && (st[b] == f || !s.is_char_boundary(b)) {
+            b += 1;
+        }
+        if f & (1 << 9) == 0 {
+            let f8 = f as u8;
+            let link = f8 & (LINK | WIKI) != 0;
+            job.append(
+                &s[a..b],
+                0.0,
+                TextFormat {
+                    font_id: if f8 & CODE != 0 { FontId::monospace(size * 0.92) } else { FontId::proportional(size) },
+                    color: if link {
+                        th.link
+                    } else if f8 & BOLD != 0 {
+                        th.strong
+                    } else {
+                        color
+                    },
+                    italics: f8 & ITAL != 0,
+                    background: if f8 & CODE != 0 {
+                        th.code_bg
+                    } else if f8 & MARK != 0 {
+                        Color32::from_rgba_unmultiplied(255, 208, 0, if th.dark { 70 } else { 110 })
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    strikethrough: if f8 & STRIKE != 0 { Stroke::new(1.0, th.weak) } else { Stroke::NONE },
+                    underline: if link { Stroke::new(1.0, th.link.gamma_multiply(0.5)) } else { Stroke::NONE },
+                    ..Default::default()
+                },
+            );
+        }
+        a = b;
+    }
+    if job.text.is_empty() {
+        job.append("", 0.0, TextFormat { font_id: FontId::proportional(size), color, ..Default::default() });
+    }
+    job
+}
+
+fn table(ui: &mut Ui, env: &Env, src: &str) {
+    let th = env.th;
+    let Some(t) = table::parse(src) else {
+        ui.label(RichText::new(src).monospace());
+        return;
+    };
+    let n = t.ncols().max(1);
+    let avail = ui.available_width();
+    // largeurs de colonnes : selon le contenu, réduites proportionnellement si besoin
+    let mut widths: Vec<f32> = (0..n)
+        .map(|c| {
+            let chars = std::iter::once(&t.header).chain(t.rows.iter()).filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(1);
+            (chars as f32 * th.base * 0.55 + 16.0).clamp(48.0, 420.0)
+        })
+        .collect();
+    let total: f32 = widths.iter().sum();
+    if total > avail {
+        widths.iter_mut().for_each(|w| *w = (*w * avail / total).max(24.0));
+    }
+    let pad = vec2(8.0, 4.0);
+    let top = ui.cursor().min;
+    let mut y = top.y;
+    let rows = std::iter::once((&t.header, true)).chain(t.rows.iter().map(|r| (r, false)));
+    let painter = ui.painter().clone();
+    let border = Stroke::new(1.0, th.weak.gamma_multiply(0.4));
+    for (ri, (row, head)) in rows.enumerate() {
+        let jobs: Vec<_> = (0..n)
+            .map(|c| {
+                let txt = row.get(c).map_or("", |s| s.as_str());
+                let color = if head { th.strong } else { th.text };
+                ui.ctx().fonts_mut(|f| f.layout_job(rich_job(txt, th, th.base, color, widths[c] - 2.0 * pad.x)))
+            })
+            .collect();
+        let h = jobs.iter().map(|g| g.size().y).fold(0.0, f32::max) + 2.0 * pad.y;
+        let row_rect = Rect::from_min_size(egui::pos2(top.x, y), vec2(widths.iter().sum(), h));
+        if head {
+            painter.rect_filled(row_rect, 0.0, th.code_bg);
+        } else if ri % 2 == 0 {
+            painter.rect_filled(row_rect, 0.0, th.code_bg.gamma_multiply(0.45));
+        }
+        let mut x = top.x;
+        for (c, g) in jobs.into_iter().enumerate() {
+            let free = widths[c] - 2.0 * pad.x - g.size().x;
+            let dx = match t.align.get(c).copied().unwrap_or_default() {
+                Align::Center => free / 2.0,
+                Align::Right => free,
+                _ => 0.0,
+            }
+            .max(0.0);
+            painter.galley(egui::pos2(x + pad.x + dx, y + pad.y), g, th.text);
+            x += widths[c];
+        }
+        painter.hline(row_rect.x_range(), row_rect.max.y, border);
+        y += h;
+    }
+    let w: f32 = widths.iter().sum();
+    let outer = Rect::from_min_max(top, egui::pos2(top.x + w, y));
+    painter.rect_stroke(outer, 2.0, border, egui::StrokeKind::Inside);
+    let mut x = top.x;
+    for wc in &widths[..n - 1] {
+        x += wc;
+        painter.vline(x, outer.y_range(), border);
+    }
+    ui.allocate_rect(outer, egui::Sense::hover());
+}
+
+fn embed(ui: &mut Ui, ws: &mut WidgetState, env: &Env, target: &str, src: &str, id: egui::Id) {
+    let th = env.th;
+    let (name, section) = match target.split_once('#') {
+        Some((n, s)) => (n.trim(), Some(s.trim())),
+        None => (target.trim(), None),
+    };
+    let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if IMAGE_EXT.contains(&ext.as_str()) {
+        let w = crate::media::embed_size(src).0;
+        image(ui, env, name, w);
+        return;
+    }
+    if !ext.is_empty() && ext != "md" {
+        match env.embed.filter(|h| h.handles(&ext)) {
+            Some(host) => {
+                let path: Option<PathBuf> = env
+                    .document_path
+                    .and_then(|p| p.parent())
+                    .or(env.base_dir)
+                    .map(|d| d.join(name));
+                let cx = EmbedCtx {
+                    target: name,
+                    ext: &ext,
+                    section,
+                    document_path: env.document_path,
+                    path,
+                    frontmatter: &[],
+                    vars: env.vars,
+                    read_only: env.read_only,
+                    width: ui.available_width(),
+                    height: embed_height(src),
+                    id,
+                };
+                egui::Frame::new().stroke(Stroke::new(1.0, th.weak.gamma_multiply(0.4))).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                    host.show(ui, &cx);
+                });
+            }
+            None => {
+                ui.label(RichText::new(format!("![[{target}]] : format non pris en charge")).weak().italics());
+            }
+        }
+        return;
+    }
+    // note Markdown
+    let depth = DEPTH.with(|d| d.get());
+    let text = env.resolver.and_then(|r| r(name));
+    let body = match (&text, depth >= MAX_DEPTH) {
+        (_, true) => Err("inclusion trop profonde (cycle ?)".to_string()),
+        (None, _) => Err(format!("note introuvable : {name}")),
+        (Some(t), _) => {
+            let body = md_core::frontmatter::split(t).1;
+            match section {
+                Some(s) => extract(body, s).ok_or_else(|| format!("section introuvable : {s}")),
+                None => Ok(body.to_string()),
+            }
+        }
+    };
+    let bar = th.accent;
+    egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
+        let top = ui.cursor().min;
+        match body {
+            Err(e) => {
+                ui.label(RichText::new(e).weak().italics());
+            }
+            Ok(body) => {
+                let sub = ws.subs.entry(target.to_string()).or_insert_with(|| super::LiveEditor::new(""));
+                if sub.text() != body {
+                    *sub = super::LiveEditor::new(&body);
+                }
+                sub.set_heading_numbers(env.heading_numbers);
+                sub.base_dir = env.base_dir.map(Path::to_path_buf);
+                sub.resolver = env.resolver.cloned();
+                sub.embed = env.embed.cloned();
+                DEPTH.with(|d| d.set(depth + 1));
+                sub.show_static(ui);
+                DEPTH.with(|d| d.set(depth));
+            }
+        }
+        let bottom = ui.min_rect().max.y;
+        ui.painter().vline(top.x - 8.0, top.y..=bottom, Stroke::new(3.0, bar.gamma_multiply(0.6)));
+    });
+}

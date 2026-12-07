@@ -220,6 +220,8 @@ pub struct LineInfo {
     pub para: Option<usize>,
     /// numéro de section d'un titre (`1.2.3`, par profondeur d'imbrication comme `Document::numbered_outline`)
     pub heading_no: Option<String>,
+    /// bloc widget contenant la ligne (indice dans `Structure::widgets`)
+    pub widget: Option<usize>,
 }
 
 impl LineInfo {
@@ -243,6 +245,34 @@ pub struct Structure {
     pub code_blocks: Vec<Range<usize>>,
     /// unités d'analyse inline : lignes non vides consécutives hors code (plages d'indices de lignes)
     pub paras: Vec<Range<usize>>,
+    /// blocs rendus par un widget (image, Mermaid, table, inclusion, callout, code)
+    pub widgets: Vec<Widget>,
+}
+
+/// Bloc rendu par un widget à la place de ses lignes source (quand la sélection ne le touche pas).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Widget {
+    /// indices des lignes couvertes
+    pub lines: Range<usize>,
+    /// plage absolue (du début de la 1re ligne à la fin de la dernière, sans le `\n` final)
+    pub range: Range<usize>,
+    pub kind: WidgetKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WidgetKind {
+    /// bloc de code (langage de la fence, éventuellement vide)
+    Code { lang: String },
+    /// ```` ```mermaid ````
+    Mermaid,
+    /// image seule sur sa ligne : `![alt](src)` ou `![alt|400](src)` / `![alt|800x400](src)`
+    Image { alt: String, src: String, width: Option<f32>, height: Option<f32> },
+    /// inclusion seule sur sa ligne : `![[note#section|400]]` (cible brute, sans `|…`)
+    Embed { target: String, size: Option<String> },
+    /// table GFM (ligne d'en-tête + ligne de séparation `|---|`)
+    Table,
+    /// callout `> [!type]± titre` et ses lignes de citation
+    Callout { ty: String, fold: Option<char>, title: String },
 }
 
 impl Structure {
@@ -299,6 +329,7 @@ impl Structure {
                 para_start = Some(i);
             }
             let para = inline.then_some(st.paras.len());
+            let widget = None;
             let num = if matches!(kind, LineKind::Code { .. }) { None } else { nb.line(line, &cls) };
             let heading_no = if let LineKind::Heading(h) = kind {
                 while open_h.last().is_some_and(|l| *l >= h) {
@@ -312,11 +343,17 @@ impl Structure {
             } else {
                 None
             };
-            st.lines.push(LineInfo { start, end, cls, kind, num, para, heading_no });
+            st.lines.push(LineInfo { start, end, cls, kind, num, para, heading_no, widget });
             start = end + 1;
         }
         if let Some(a) = para_start {
             st.paras.push(a..st.lines.len());
+        }
+        st.widgets = detect_widgets(text, &st);
+        for (k, w) in st.widgets.iter().enumerate() {
+            for i in w.lines.clone() {
+                st.lines[i].widget = Some(k);
+            }
         }
         st
     }
@@ -341,6 +378,127 @@ impl Structure {
         let l = self.line(p);
         if l.has_gutter() && p >= l.start && p < l.content() { l.content() } else { p }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Blocs widgets
+
+fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
+    let lines = &st.lines;
+    let mut out = vec![];
+    let span = |a: usize, b: usize| lines[a].start..lines[b - 1].end;
+    let mut i = 0;
+    while i < lines.len() {
+        let l = &lines[i];
+        let lt = &text[l.start..l.end];
+        match &l.kind {
+            LineKind::Code { block, fence: true } => {
+                // ligne d'ouverture : le bloc va jusqu'à la fence fermante (ou la fin)
+                let mut j = i + 1;
+                while j < lines.len() && matches!(lines[j].kind, LineKind::Code { block: b, .. } if b == *block) {
+                    let closing = matches!(lines[j].kind, LineKind::Code { fence: true, .. });
+                    j += 1;
+                    if closing {
+                        break;
+                    }
+                }
+                let lang = lt.trim_start().trim_start_matches(['`', '~']).trim().split_whitespace().next().unwrap_or("").to_string();
+                let kind = if lang.eq_ignore_ascii_case("mermaid") { WidgetKind::Mermaid } else { WidgetKind::Code { lang } };
+                out.push(Widget { lines: i..j, range: span(i, j), kind });
+                i = j;
+                continue;
+            }
+            LineKind::Text if l.cls.quote == 0 && l.cls.list.is_none() => {
+                let t = lt.trim();
+                if let Some(k) = parse_image_line(t).or_else(|| parse_embed_line(t)) {
+                    out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: k });
+                } else if t.starts_with('|') && i + 1 < lines.len() && is_table_sep(&text[lines[i + 1].start..lines[i + 1].end]) {
+                    let mut j = i + 2;
+                    while j < lines.len() && lines[j].kind == LineKind::Text && text[lines[j].start..lines[j].end].trim_start().starts_with('|') {
+                        j += 1;
+                    }
+                    out.push(Widget { lines: i..j, range: span(i, j), kind: WidgetKind::Table });
+                    i = j;
+                    continue;
+                }
+            }
+            LineKind::Text if l.cls.quote > 0 && l.cls.list.is_none() => {
+                if let Some((ty, fold, title)) = parse_callout(&lt[l.cls.quote_end..]) {
+                    let mut j = i + 1;
+                    while j < lines.len() && lines[j].cls.quote > 0 && !lines[j].is_code() {
+                        j += 1;
+                    }
+                    out.push(Widget { lines: i..j, range: span(i, j), kind: WidgetKind::Callout { ty, fold, title } });
+                    i = j;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `![alt](src)` / `![alt|400](src)` / `![alt|800x400](src)` occupant toute la ligne.
+pub fn parse_image_line(t: &str) -> Option<WidgetKind> {
+    let rest = t.strip_prefix("![")?;
+    let close = rest.find("](")?;
+    let alt_full = &rest[..close];
+    let src = rest[close + 2..].strip_suffix(')')?;
+    if src.contains(['(', ')']) || alt_full.contains(']') {
+        return None;
+    }
+    let src = src.split_whitespace().next().unwrap_or("").trim_matches(['<', '>']).to_string();
+    let (alt, size) = match alt_full.rsplit_once('|') {
+        Some((a, sz)) if parse_size(sz).is_some() => (a.to_string(), parse_size(sz)),
+        _ => (alt_full.to_string(), None),
+    };
+    let (width, height) = size.unwrap_or((None, None));
+    Some(WidgetKind::Image { alt, src, width, height })
+}
+
+/// `400` → (400, -) ; `800x400` → (800, 400).
+pub fn parse_size(s: &str) -> Option<(Option<f32>, Option<f32>)> {
+    let s = s.trim();
+    match s.split_once('x') {
+        Some((w, h)) => Some((Some(w.trim().parse().ok()?), Some(h.trim().parse().ok()?))),
+        None => Some((Some(s.parse().ok()?), None)),
+    }
+}
+
+/// `![[cible|taille]]` occupant toute la ligne.
+pub fn parse_embed_line(t: &str) -> Option<WidgetKind> {
+    let inner = t.strip_prefix("![[")?.strip_suffix("]]")?;
+    if inner.contains("]]") || inner.is_empty() {
+        return None;
+    }
+    let (target, size) = match inner.split_once('|') {
+        Some((a, b)) => (a.to_string(), Some(b.to_string())),
+        None => (inner.to_string(), None),
+    };
+    Some(WidgetKind::Embed { target, size })
+}
+
+fn is_table_sep(line: &str) -> bool {
+    let t = line.trim();
+    t.contains('-') && t.contains('|') && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+/// `[!type]` suivi de `+`/`-` facultatif et d'un titre.
+pub fn parse_callout(content: &str) -> Option<(String, Option<char>, String)> {
+    let rest = content.strip_prefix("[!")?;
+    let close = rest.find(']')?;
+    let ty = rest[..close].trim().to_lowercase();
+    if ty.is_empty() || ty.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut after = &rest[close + 1..];
+    let fold = after.chars().next().filter(|c| *c == '+' || *c == '-');
+    if fold.is_some() {
+        after = &after[1..];
+    }
+    Some((ty, fold, after.trim().to_string()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -540,6 +698,29 @@ mod tests {
         // « - [ ] » : préfixe de gouttière
         let st = Structure::new("- [ ] a");
         assert_eq!(st.clamp_gutter(2), 6);
+    }
+
+    #[test]
+    fn widget_blocks() {
+        let t = "![chat|300](img/chat.png)\n\n```mermaid\ngraph TD\n```\n| a | b |\n|---|:-:|\n| 1 | 2 |\nfin\n> [!warning]- Attention\n> texte\n\n![[note#sec|400]]\n```rust\nfn x() {}";
+        let st = Structure::new(t);
+        let ks: Vec<_> = st.widgets.iter().map(|w| (w.lines.clone(), w.kind.clone())).collect();
+        assert_eq!(
+            ks,
+            vec![
+                (0..1, WidgetKind::Image { alt: "chat".into(), src: "img/chat.png".into(), width: Some(300.0), height: None }),
+                (2..5, WidgetKind::Mermaid),
+                (5..8, WidgetKind::Table),
+                (9..11, WidgetKind::Callout { ty: "warning".into(), fold: Some('-'), title: "Attention".into() }),
+                (12..13, WidgetKind::Embed { target: "note#sec".into(), size: Some("400".into()) }),
+                (13..15, WidgetKind::Code { lang: "rust".into() }),
+            ]
+        );
+        assert_eq!(st.lines[6].widget, Some(2));
+        assert_eq!(st.lines[8].widget, None);
+        assert_eq!(&t[st.widgets[1].range.clone()], "```mermaid\ngraph TD\n```");
+        // une image au milieu d'un texte n'est pas un bloc
+        assert!(Structure::new("voir ![a](b.png) ici").widgets.is_empty());
     }
 
     #[test]

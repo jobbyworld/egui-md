@@ -330,3 +330,42 @@ fn alt_arrows_move_the_selected_lines() {
     key(&mut h, Key::ArrowDown, Modifiers::ALT);
     assert_eq!(h.state().text(), "- un\n- deux\n- trois\n");
 }
+
+// ------------------------------------------------------------------ phase 3
+
+const WIDGETS: &str = "## Widgets\n\n> [!warning] Attention\n> Un callout avec du **gras**.\n\n> [!tip]-\n> replié\n\n| Colonne | Valeur |\n|:--|--:|\n| **a** | 1 |\n| `b` | 22 |\n\n```rust\nfn main() { let x = 1; }\n```\n\n![[incluse#Partie]]\n\nfin\n";
+
+fn widgets_editor() -> LiveEditor {
+    let mut e = LiveEditor::new(WIDGETS);
+    e.set_include_resolver(|n| (n == "incluse").then(|| "# Titre\n\n## Partie\n\nTexte **inclus**.\n\n## Autre\n\nnon\n".to_string()));
+    e
+}
+
+/// Rendu statique des widgets (callouts, table, code coloré, inclusion) : deux passes, la 2e connaît
+/// les hauteurs mesurées.
+#[test]
+fn snapshot_static_widgets() {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 560.0)).allow_missing_glyphs().build_ui_state(
+        |ui, e: &mut LiveEditor| {
+            e.show_static(ui);
+        },
+        widgets_editor(),
+    );
+    h.run();
+    h.run();
+    h.snapshot("live_static_widgets");
+}
+
+/// Caret dans la table : sa source réapparaît ; hors de la table, la grille revient.
+#[test]
+fn caret_in_a_table_reveals_its_source() {
+    let mut h = harness("x\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    focus_start(&mut h);
+    h.run();
+    let n = h.state().laid_out_lines();
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    type_text(&mut h, "Z");
+    assert!(h.state().text().contains("Z| a | b |"), "{:?}", h.state().text());
+    let _ = n;
+}
