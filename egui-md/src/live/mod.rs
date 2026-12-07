@@ -7,6 +7,7 @@
 //! mise en page (virtualisée), l'entrée (souris, clavier, IME, presse-papiers) et le rendu.
 
 mod complete;
+mod search;
 mod layout;
 mod table_edit;
 mod widgets;
@@ -103,6 +104,15 @@ pub struct LiveEditor {
     /// menu de complétion ouvert ; début de la requête fermée par Échap (ne pas rouvrir)
     menu: Option<complete::Menu>,
     menu_closed: Option<usize>,
+    slash_menu: bool,
+    emoji_completion: bool,
+    /// recherche ouverte ; occurrences et occurrence courante de la frame ; barre déjà dessinée par `show`
+    search: Option<search::Search>,
+    hits: Vec<std::ops::Range<usize>>,
+    hit_cur: Option<usize>,
+    bar_drawn: bool,
+    /// faire défiler jusqu'au caret à la prochaine frame
+    scroll_caret: bool,
 }
 
 /// Largeur de la marge des numéros de titres et des chevrons de repli.
@@ -161,7 +171,85 @@ impl LiveEditor {
             wiki: None,
             menu: None,
             menu_closed: None,
+            slash_menu: true,
+            emoji_completion: true,
+            search: None,
+            hits: vec![],
+            hit_cur: None,
+            bar_drawn: false,
+            scroll_caret: false,
         }
+    }
+
+    /// Ouvre la barre de recherche (Cmd+F).
+    pub fn open_search(&mut self) {
+        let s = self.search.get_or_insert_with(Default::default);
+        s.focus = true;
+    }
+
+    pub fn close_search(&mut self) {
+        self.search = None;
+        self.hits.clear();
+        self.hit_cur = None;
+    }
+
+    pub fn set_search_query(&mut self, q: &str) {
+        let s = self.search.get_or_insert_with(Default::default);
+        s.query = q.to_string();
+        s.cur = 0;
+    }
+
+    /// Barre de recherche : occurrences, navigation, remplacement.
+    fn search_ui(&mut self, ui: &mut Ui) {
+        let Some(mut s) = self.search.take() else { return };
+        let mut hits = search::matches(&self.doc.text, &s.query, s.case);
+        let cmd = search::bar(ui, &mut s, hits.len(), self.id_salt.with("search"));
+        let now = ui.input(|i| i.time);
+        let go = |me: &mut Self, hits: &[std::ops::Range<usize>], k: usize| {
+            if let Some(r) = hits.get(k) {
+                me.doc.set_sel(Sel::new(r.start, r.end));
+                me.scroll_caret = true;
+            }
+        };
+        match cmd {
+            search::Cmd::None => {}
+            search::Cmd::Go(k) => go(self, &hits, k),
+            search::Cmd::ReplaceOne => {
+                let k = s.cur.min(hits.len() - 1);
+                let r = hits[k].clone();
+                self.doc.edit(r, &s.replace, EditKind::Other, now);
+                hits = search::matches(&self.doc.text, &s.query, s.case);
+                if !hits.is_empty() {
+                    s.cur = k % hits.len();
+                    go(self, &hits, s.cur);
+                }
+            }
+            search::Cmd::ReplaceAll => {
+                let changes = hits.iter().map(|r| Change::new(r.clone(), s.replace.clone())).collect();
+                self.doc.apply(changes, None, EditKind::Other, now);
+                hits.clear();
+            }
+            search::Cmd::Close => {
+                self.close_search();
+                if let Some(w) = self.widget_id {
+                    ui.memory_mut(|m| m.request_focus(w));
+                }
+                return;
+            }
+        }
+        self.hit_cur = (!hits.is_empty()).then(|| s.cur.min(hits.len() - 1));
+        self.hits = hits;
+        self.search = Some(s);
+    }
+
+    /// Menu `/` en début de ligne : insère un titre, une liste, un bloc de code, une table…
+    pub fn set_slash_menu(&mut self, on: bool) {
+        self.slash_menu = on;
+    }
+
+    /// Complétion des émojis `:nom` (feature `emoji`).
+    pub fn set_emoji_completion(&mut self, on: bool) {
+        self.emoji_completion = on;
     }
 
     /// Largeur maximale de la colonne de contenu (centrée selon `set_align`).
@@ -386,6 +474,11 @@ impl LiveEditor {
 
     /// L'éditeur dans sa propre zone de défilement (avec le sommaire flottant).
     pub fn show(&mut self, ui: &mut Ui) -> LiveOutput {
+        self.search_keys(ui);
+        if self.search.is_some() {
+            self.search_ui(ui);
+            self.bar_drawn = true;
+        }
         let mut out = None;
         let scrolled = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(self.id_salt.with("scroll")).show(ui, |ui| {
             out = Some(self.show_flow(ui));
@@ -397,13 +490,32 @@ impl LiveEditor {
                 ui.ctx().request_repaint();
             }
         }
+        self.bar_drawn = false;
         out.unwrap()
+    }
+
+    /// Cmd+F : ouvre la recherche (avec la sélection d'une ligne comme requête).
+    fn search_keys(&mut self, ui: &Ui) {
+        let focused = self.widget_id.is_some_and(|w| ui.memory(|m| m.has_focus(w)));
+        if (focused || self.search.is_some()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+            let sel = self.doc.selected().to_string();
+            self.open_search();
+            if !sel.is_empty() && !sel.contains('\n') {
+                self.set_search_query(&sel);
+            }
+        }
     }
 
     /// L'éditeur dans le flux de l'`ui` (la zone de défilement est celle de l'hôte).
     pub fn show_flow(&mut self, ui: &mut Ui) -> LiveOutput {
         #[cfg(feature = "svg-text")]
         crate::svgtext::install(ui.ctx());
+        if !self.bar_drawn {
+            self.search_keys(ui);
+            if self.search.is_some() {
+                self.search_ui(ui);
+            }
+        }
         self.sync_folds();
         self.opts.margin_numbers = self.opts.heading_numbers;
         let th = Theme::from_ui(ui);
@@ -670,28 +782,17 @@ impl LiveEditor {
         out
     }
 
-    /// Ouvre / met à jour / ferme le menu de complétion selon le texte avant le caret.
+    /// Ouvre / met à jour / ferme le menu de complétion selon le texte avant le caret : lien wiki après
+    /// `[[`, menu `/` en début de ligne, émoji après `:nom`.
     fn update_menu(&mut self, focused: bool) {
         let s = self.doc.sel;
-        let q = if focused && s.is_empty() { complete::wiki_query(&self.doc.text, s.head) } else { None };
-        let Some((start, query)) = q else {
+        let found = if focused && s.is_empty() { self.menu_query(s.head) } else { None };
+        let Some((start, items)) = found else {
             self.menu = None;
             self.menu_closed = None;
             return;
         };
-        if self.menu_closed == Some(start) {
-            self.menu = None;
-            return;
-        }
-        let items: Vec<complete::Item> = self
-            .wiki
-            .as_ref()
-            .map(|w| w.suggest(&query))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| complete::Item { label: t.clone(), insert: format!("{t}]]"), detail: String::new() })
-            .collect();
-        if items.is_empty() {
+        if self.menu_closed == Some(start) || items.is_empty() {
             self.menu = None;
             return;
         }
@@ -699,7 +800,32 @@ impl LiveEditor {
         self.menu = Some(complete::Menu { start, items, sel });
     }
 
-    /// Insère le choix `k` à la place de la requête (et d'un `]]` déjà présent après le caret).
+    fn menu_query(&self, head: usize) -> Option<(usize, Vec<complete::Item>)> {
+        let text = &self.doc.text;
+        if let Some((start, q)) = complete::wiki_query(text, head) {
+            let items = self.wiki.as_ref().map(|w| w.suggest(&q)).unwrap_or_default();
+            return Some((start, items.into_iter().map(|t| complete::Item { label: t.clone(), insert: format!("{t}]]"), detail: String::new() }).collect()));
+        }
+        // les fonctions de l'ancien éditeur comptent en caractères
+        let ch = text[..head].chars().count();
+        let byte = |c: usize| crate::text::byte_of(text, c);
+        if self.slash_menu
+            && let Some((start, q)) = crate::text::open_slash(text, ch)
+        {
+            let items = crate::text::slash_matches(&q).into_iter().map(|(label, snip)| complete::Item { label, insert: snip, detail: String::new() }).collect();
+            return Some((byte(start), items));
+        }
+        if self.emoji_completion
+            && let Some((start, q)) = crate::text::open_emoji(text, ch)
+        {
+            let items = crate::text::emoji_matches(&q, 12).into_iter().map(|(label, e)| complete::Item { label, insert: e, detail: String::new() }).collect();
+            return Some((byte(start), items));
+        }
+        None
+    }
+
+    /// Insère le choix `k` à la place de la requête : lien wiki (et `]]` déjà présent), extrait du menu `/`
+    /// (`$0` = caret, `\u{1}` = bloc précédé d'une ligne vide), émoji.
     fn accept_menu(&mut self, m: &complete::Menu, k: usize, now: f64) {
         let Some(it) = m.items.get(k) else { return };
         let head = self.doc.sel.head;
@@ -707,7 +833,17 @@ impl LiveEditor {
         if it.insert.ends_with("]]") && self.doc.text[head..].starts_with("]]") {
             end += 2;
         }
-        self.doc.edit(m.start..end, &it.insert, EditKind::Other, now);
+        let (block, snip) = match it.insert.strip_prefix('\u{1}') {
+            Some(s) => (true, s),
+            None => (false, it.insert.as_str()),
+        };
+        let prev_nonblank = block
+            && m.start > 0
+            && self.doc.text[..m.start].strip_suffix('\n').is_some_and(|p| p.rsplit('\n').next().is_some_and(|l| !l.trim().is_empty()));
+        let lead = if prev_nonblank { "\n" } else { "" };
+        let (before, after) = snip.split_once("$0").unwrap_or((snip, ""));
+        let caret = m.start + lead.len() + before.len();
+        self.doc.apply(vec![Change::new(m.start..end, format!("{lead}{before}{after}"))], Some(Sel::caret(caret)), EditKind::Other, now);
         self.menu = None;
     }
 
@@ -917,6 +1053,24 @@ impl LiveEditor {
                     }
                 }
             }
+            // occurrences de la recherche
+            if !self.hits.is_empty() && !self.exporting {
+                let a = self.hits.partition_point(|r| r.end < l.start);
+                for (k, r) in self.hits.iter().enumerate().skip(a) {
+                    if r.start > l.end {
+                        break;
+                    }
+                    let (x0, x1) = (r.start.max(l.start), r.end.min(l.end));
+                    let fill = if self.hit_cur == Some(k) {
+                        Color32::from_rgba_unmultiplied(255, 150, 0, 150)
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 208, 0, 70)
+                    };
+                    for rr in range_rects(lay, i, x0, x1) {
+                        painter.rect_filled(rr.translate(o), 2.0, fill);
+                    }
+                }
+            }
             if focused && !sel.is_empty() && sel.min() <= l.end && sel.max() >= l.start {
                 let a = sel.min().max(l.start);
                 let b = sel.max().min(l.end);
@@ -935,6 +1089,11 @@ impl LiveEditor {
         }
         let _ = &mut dirty;
 
+        // occurrence de recherche choisie (le focus est dans la barre) : la faire voir
+        if std::mem::take(&mut self.scroll_caret) && !self.exporting {
+            let cr = lay.caret_rect(sel.head).translate(origin);
+            ui.scroll_to_rect(cr.expand2(vec2(0.0, th.base * 3.0)), Some(egui::Align::Center));
+        }
         if focused {
             let cr = lay.caret_rect(sel.head).translate(origin);
             let cr = Rect::from_min_max(cr.min, pos2(cr.min.x + 1.5, cr.max.y));

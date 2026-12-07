@@ -553,3 +553,48 @@ fn content_column_is_limited_and_centered() {
     assert!(t.starts_with("UnX") || t.starts_with("Un X") || t.starts_with("U"), "{t:?}");
     assert_ne!(t, "Un texte.X\n", "le clic doit tomber dans le texte, pas après lui");
 }
+
+#[test]
+fn slash_menu_inserts_a_snippet() {
+    let mut h = harness("intro\n\n");
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::COMMAND);
+    type_text(&mut h, "/tableau");
+    h.run();
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    let t = h.state().text().to_string();
+    assert!(t.starts_with("intro\n\n| Colonne 1 | Colonne 2 |"), "{t:?}");
+    // le caret est dans la 1re cellule de données
+    type_text(&mut h, "X");
+    assert!(h.state().text().contains("| X |"), "{:?}", h.state().text());
+}
+
+#[test]
+fn search_and_replace_all_is_one_undo_step() {
+    let mut h = harness("chat noir, Chat blanc, chien\n");
+    focus_start(&mut h);
+    key(&mut h, Key::F, Modifiers::COMMAND);
+    h.run();
+    h.event(Event::Text("chat".into()));
+    h.run();
+    h.run();
+    h.state_mut().set_search_query("chat");
+    h.run();
+    // « Tout remplacer » via l'API de test : la requête est posée, on simule le bouton
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Remplacer par").click();
+        h.run();
+        h.get_by_label("Remplacer par").type_text("félin");
+        h.run();
+        h.get_by_label("Tout remplacer").click();
+        h.run();
+        h.run();
+    }
+    assert_eq!(h.state().text(), "félin noir, félin blanc, chien\n");
+    h.state_mut().close_search();
+    h.run();
+    focus_start(&mut h);
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.state().text(), "chat noir, Chat blanc, chien\n");
+}
