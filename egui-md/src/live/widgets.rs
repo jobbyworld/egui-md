@@ -211,6 +211,65 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
     job
 }
 
+/// Lien (url, wikilink ?) sous le point `p` (relatif au coin haut-gauche de la table) d'une table affichée.
+pub fn link_at(ui: &Ui, src: &str, th: &Theme, width: f32, p: egui::Vec2) -> Option<(String, bool)> {
+    let t = table::parse(src)?;
+    let widths = col_widths(&t, th, width);
+    let mut x = 0.0;
+    let c = widths.iter().position(|w| {
+        x += w;
+        p.x < x
+    })?;
+    let x0 = x - widths[c];
+    let mut y = 0.0;
+    for r in 0..=t.rows.len() {
+        let h = row_height(ui, &t, r, &widths, th);
+        if p.y < y + h {
+            let row = if r == 0 { &t.header } else { &t.rows[r - 1] };
+            let txt = row.get(c)?.as_str();
+            let align = t.align.get(c).copied().unwrap_or_default();
+            return cell_link(ui, th, txt, widths[c] - 16.0, align, egui::pos2(p.x - x0 - 8.0, p.y - y - 4.0));
+        }
+        y += h;
+    }
+    None
+}
+
+/// Lien sous `local` (relatif au coin haut-gauche du texte de la cellule, de largeur `wrap`).
+pub fn cell_link(ui: &Ui, th: &Theme, txt: &str, wrap: f32, align: Align, local: egui::Pos2) -> Option<(String, bool)> {
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(rich_job(txt, th, th.base, th.text, wrap)));
+    let free = wrap - galley.size().x;
+    let dx = match align {
+        Align::Center => free / 2.0,
+        Align::Right => free,
+        _ => 0.0,
+    }
+    .max(0.0);
+    let local = egui::pos2(local.x - dx, local.y);
+    // le point doit être sur le texte (pas dans le vide à droite d'une ligne courte)
+    if !galley.rect.expand(2.0).contains(local) {
+        return None;
+    }
+    let ch = galley.cursor_from_pos(local.to_vec2()).index;
+    let shown = galley.job.text.char_indices().nth(ch.into()).map_or(galley.job.text.len(), |(i, _)| i);
+    // octet affiché → octet source (la syntaxe des marques est retirée)
+    let spans = inline_spans(txt);
+    let mut skip = vec![false; txt.len()];
+    for sp in &spans {
+        for m in &sp.marks {
+            for b in m.clone() {
+                skip[b] = true;
+            }
+        }
+    }
+    let src_b = (0..txt.len()).filter(|&b| !skip[b]).nth(shown)?;
+    spans
+        .iter()
+        .filter(|sp| sp.style & (LINK | WIKI) != 0 && sp.range.contains(&src_b))
+        .min_by_key(|sp| sp.range.len())
+        .and_then(|sp| sp.url.clone().map(|u| (u, sp.style & WIKI != 0)))
+}
+
 /// Largeurs des colonnes : selon le contenu, réduites proportionnellement à la largeur disponible.
 pub fn col_widths(t: &table::Table, th: &Theme, avail: f32) -> Vec<f32> {
     let n = t.ncols().max(1);

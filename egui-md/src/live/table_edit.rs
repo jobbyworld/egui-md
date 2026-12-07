@@ -26,6 +26,8 @@ pub enum Outcome {
     None,
     /// nouvelle source de la table
     Changed(String),
+    /// lien suivi par un clic sur une cellule non active (url, wikilink ?)
+    Link(String, bool),
     /// sortir de l'édition (après la table si vrai, avant sinon)
     Exit(bool),
 }
@@ -58,6 +60,11 @@ pub fn hit(src: &str, th: &Theme, width: f32, ui: &Ui, p: egui::Vec2) -> Option<
     None
 }
 
+/// Lien sous un point relatif à la table.
+pub fn link_at(src: &str, th: &Theme, width: f32, ui: &Ui, p: egui::Vec2) -> Option<(String, bool)> {
+    super::widgets::link_at(ui, src, th, width, p)
+}
+
 pub fn show(ui: &mut Ui, th: &Theme, src: &str, te: &mut TableEdit, base: Id) -> Outcome {
     let Some(mut t) = table::parse(src) else { return Outcome::Exit(true) };
     let n = t.ncols();
@@ -69,6 +76,7 @@ pub fn show(ui: &mut Ui, th: &Theme, src: &str, te: &mut TableEdit, base: Id) ->
     }
     let mut changed = false;
     let mut outcome = None;
+    let mut link = None;
 
     // navigation clavier (avant les champs, qui consommeraient les touches)
     if focused.is_some() {
@@ -153,9 +161,17 @@ pub fn show(ui: &mut Ui, th: &Theme, src: &str, te: &mut TableEdit, base: Id) ->
                 .max(0.0);
                 ui.painter().galley(inner.min + vec2(dx, 0.0), g, th.text);
                 let resp = ui.interact(rect, id.with("hit"), egui::Sense::click());
+                let over = resp.hover_pos().and_then(|p| super::widgets::cell_link(ui, th, &s, inner.width(), t.align.get(c).copied().unwrap_or_default(), (p - inner.min).to_pos2()));
+                if over.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if resp.clicked() {
-                    te.cell = (r, c);
-                    te.focus = true;
+                    if let Some((u, w)) = over {
+                        link = Some((u, w));
+                    } else {
+                        te.cell = (r, c);
+                        te.focus = true;
+                    }
                 }
                 resp
             };
@@ -200,6 +216,9 @@ pub fn show(ui: &mut Ui, th: &Theme, src: &str, te: &mut TableEdit, base: Id) ->
     ui.allocate_rect(outer, egui::Sense::hover());
     ui.label(RichText::new("Tab / Entrée : cellule suivante · clic droit : lignes, colonnes, alignement · Échap : sortir").small().weak());
 
+    if let Some((u, w)) = link {
+        return Outcome::Link(u, w);
+    }
     if let Some(o) = outcome {
         if changed {
             return Outcome::Changed(t.compose());

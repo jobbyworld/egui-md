@@ -640,3 +640,35 @@ fn scroll_offset_is_restored() {
     h.run();
     assert!((h.state().scroll_offset() - 500.0).abs() < 1.0, "{}", h.state().scroll_offset());
 }
+
+#[test]
+fn links_in_paragraph_and_list_follow_after_table_edit() {
+    let md = "| a | b |\n|---|---|\n| [x](https://t.ex) | texte |\n\nVoir [[01-bases]], puis [la note](sources/sous-note.md), ou https://www.rust-lang.org.\n\n- [[00-index|retour]]\n- [[sources/profond-1]]\n";
+    let mut ed = MarkdownEditor::new(md);
+    ed.set_plain_link_click(true);
+    let mut h = harness2(ed);
+    let scan = |h: &mut Harness<'_, S>, label: &str| {
+        let mut found = vec![];
+        for y in (6..300).step_by(8) {
+            for x in (10..560).step_by(10) {
+                let pos = Pos2::new(x as f32, y as f32);
+                h.event(Event::PointerMoved(pos));
+                h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                h.step();
+                h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                h.step();
+                let s = h.state_mut();
+                if let Some(l) = s.link.take() { found.push(l); }
+                if let Some(l) = s.wiki.take() { found.push(format!("wiki:{l}")); }
+            }
+        }
+        found.sort();
+        found.dedup();
+        eprintln!("{label}: {found:?}");
+        found
+    };
+    let f = scan(&mut h, "first");
+    assert!(f.iter().any(|l| l == "wiki:01-bases"), "{f:?}");
+    assert!(f.iter().any(|l| l == "sources/sous-note.md"), "{f:?}");
+    assert!(f.iter().any(|l| l == "wiki:00-index"), "{f:?}");
+}

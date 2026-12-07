@@ -33,7 +33,16 @@ fn split_row(line: &str) -> Vec<String> {
     let mut cells = vec![];
     let mut cur = String::new();
     let mut esc = false;
-    for ch in t.chars() {
+    let mut wiki = false; // dans `[[…]]` : un `|` non échappé sépare la cible de l'alias, pas les cellules
+    let chars: Vec<char> = t.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if !esc {
+            if ch == '[' && chars.get(i + 1) == Some(&'[') && chars[i + 2..].windows(2).any(|w| w == [']', ']']) {
+                wiki = true;
+            } else if ch == ']' && chars.get(i + 1) == Some(&']') {
+                wiki = false;
+            }
+        }
         if esc {
             if ch != '|' {
                 cur.push('\\');
@@ -42,7 +51,7 @@ fn split_row(line: &str) -> Vec<String> {
             esc = false;
         } else if ch == '\\' {
             esc = true;
-        } else if ch == '|' {
+        } else if ch == '|' && !wiki {
             cells.push(cur.trim().to_string());
             cur.clear();
         } else {
@@ -261,5 +270,18 @@ mod tests {
     fn invalid_is_none() {
         assert!(parse("| a |\n| b |\n").is_none());
         assert!(parse("seul\n").is_none());
+    }
+}
+
+#[cfg(test)]
+mod wiki_tests {
+    use super::*;
+    #[test]
+    fn wikilink_alias_pipe_stays_in_cell() {
+        let t = parse("| a | b |\n|---|---|\n| x | un [[cible|alias]] fin |\n").unwrap();
+        assert_eq!(t.rows[0], vec!["x", "un [[cible|alias]] fin"]);
+        assert!(t.compose().contains("[[cible\\|alias]]"));
+        let t2 = parse(&t.compose()).unwrap();
+        assert_eq!(t2.rows[0][1], "un [[cible|alias]] fin");
     }
 }

@@ -635,8 +635,38 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
             _ => child(&mut stack, &r),
         }
     }
+    bare_urls(text, &mut out);
     out.sort_by_key(|s| s.range.start);
     out
+}
+
+/// Adresses nues `http(s)://…` hors liens, liens wiki et code : liens cliquables.
+fn bare_urls(text: &str, out: &mut Vec<Span>) {
+    let mut found = vec![];
+    for scheme in ["https://", "http://"] {
+        let mut from = 0;
+        while let Some(o) = text[from..].find(scheme) {
+            let a = from + o;
+            from = a + scheme.len();
+            if text[..a].chars().next_back().is_some_and(|c| c.is_alphanumeric()) {
+                continue;
+            }
+            let mut b = a + text[a..].find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"')).unwrap_or(text.len() - a);
+            while text[a..b].ends_with(['.', ',', ';', ':', '!', '?', ')', ']', '*', '_', '\'']) && b > a + scheme.len() {
+                b -= 1;
+            }
+            if b <= a + scheme.len() {
+                continue;
+            }
+            let covered = out.iter().any(|s| s.style & (LINK | WIKI | CODE) != 0 && s.range.start < b && a < s.range.end);
+            if !covered && !found.iter().any(|f: &Range<usize>| f.start < b && a < f.end) {
+                found.push(a..b);
+            }
+        }
+    }
+    for r in found {
+        out.push(Span { range: r.clone(), style: LINK, marks: vec![], url: Some(text[r].to_string()) });
+    }
 }
 
 /// `==texte==` dans un fragment de texte (pas d'espace juste après l'ouverture ni avant la fermeture).

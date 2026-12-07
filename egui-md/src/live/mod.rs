@@ -76,6 +76,8 @@ pub struct MarkdownEditor {
     /// table en cours d'édition cellule par cellule, et son rectangle (écran) à la dernière frame
     table_edit: Option<TableEdit>,
     table_rect: Option<Rect>,
+    /// lien suivi dans une table en édition (rendu à la sortie de la frame)
+    pending_link: Option<(String, bool)>,
     /// id du widget (pour lui rendre le focus en sortant d'une table)
     widget_id: Option<Id>,
     /// numérotation des titres au début du texte (note incluse sous un titre)
@@ -153,6 +155,7 @@ impl MarkdownEditor {
             exporting: false,
             table_edit: None,
             table_rect: None,
+            pending_link: None,
             widget_id: None,
             numbering_start: Default::default(),
             props: None,
@@ -615,11 +618,17 @@ impl MarkdownEditor {
         let follow = cmd || self.plain_link_click;
         let mut link_clicked = None;
         let mut wikilink_clicked = None;
-        let hover_link = resp.hover_pos().and_then(|p| lay.link_at(lay.src_at((p - origin).to_vec2())));
+        let editing_here = |p: Pos2| self.table_rect.is_some_and(|r| r.contains(p));
+        // lien dans une cellule de table affichée : un clic le suit (sans Cmd), le reste de la cellule s'édite
+        let cell_link = match resp.hover_pos() {
+            Some(p) if !self.opts.source && !editing_here(p) => table_link(&lay, p - origin, &th, ui),
+            _ => None,
+        };
+        let hover_link = cell_link.clone().or_else(|| resp.hover_pos().and_then(|p| lay.link_at(lay.src_at((p - origin).to_vec2()))));
         if resp.hovered() {
             // main : lien suivable, ou case à cocher cliquable
             let over_task = !self.opts.source && resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
-            let icon = if (follow && hover_link.is_some()) || over_task { CursorIcon::PointingHand } else { CursorIcon::Text };
+            let icon = if (follow && hover_link.is_some()) || cell_link.is_some() || over_task { CursorIcon::PointingHand } else { CursorIcon::Text };
             ui.ctx().set_cursor_icon(icon);
         }
 
@@ -637,7 +646,7 @@ impl MarkdownEditor {
         // la cellule visée : à l'appui on ne fait rien (le caret n'entre pas dans la table), l'édition
         // commence au relâchement (un clic terminé hors du champ lui retirerait le focus)
         let over_table = match pointer {
-            Some(p) if resp.hovered() && !in_table && !shift && !follow && !self.opts.source => table_hit(&lay, p - origin, &th, ui),
+            Some(p) if resp.hovered() && !in_table && !shift && !follow && cell_link.is_none() && !self.opts.source => table_hit(&lay, p - origin, &th, ui),
             _ => None,
         };
         let table_target = if resp.clicked() { over_table.clone() } else { None };
@@ -665,7 +674,7 @@ impl MarkdownEditor {
                 let task = if self.opts.source { None } else { task_hit(&lay, local, &th) };
                 if let Some(at) = task {
                     commands::toggle_task(&mut self.doc, at, now);
-                } else if let (true, Some((url, wiki))) = (follow, hover_link.clone()) {
+                } else if let (true, Some((url, wiki))) = (follow || cell_link.is_some(), hover_link.clone()) {
                     if wiki { wikilink_clicked = Some(url) } else { link_clicked = Some(url) }
                 } else {
                     let b = lay.src_at(local.to_vec2());
@@ -790,6 +799,9 @@ impl MarkdownEditor {
         self.lay = if dirty { None } else { Some(kl) };
         if dirty {
             ui.ctx().request_repaint();
+        }
+        if let Some((u, w)) = self.pending_link.take() {
+            if w { wikilink_clicked = Some(u) } else { link_clicked = Some(u) }
         }
         Output { changed, response: resp, link_clicked, wikilink_clicked }
     }
@@ -1033,6 +1045,10 @@ impl MarkdownEditor {
                     self.table_rect = Some(r.response.rect);
                     match r.inner {
                         Outcome::None => self.table_edit = Some(te),
+                        Outcome::Link(u, w) => {
+                            self.table_edit = Some(te);
+                            self.pending_link = Some((u, w));
+                        }
                         Outcome::Changed(new) => {
                             let now = ui.input(|i| i.time);
                             self.doc.edit(w.range.clone(), &new, EditKind::Block, now);
@@ -1382,6 +1398,18 @@ fn table_hit(lay: &Layout, local: Pos2, th: &Theme, ui: &Ui) -> Option<TableEdit
     let (_, wr) = lay.widget_rect(i)?;
     let cell = table_edit::hit(&lay.text[w.range.clone()], th, wr.width(), ui, local - wr.min)?;
     Some(TableEdit { start: w.range.start, cell, focus: true })
+}
+
+/// Lien sous le pointeur dans une table affichée (non éditée).
+fn table_link(lay: &Layout, local: Pos2, th: &Theme, ui: &Ui) -> Option<(String, bool)> {
+    let i = lay.line_at_y(local.y);
+    let Role::WidgetTop(k) = lay.views[i].role else { return None };
+    let w = &lay.st.widgets[k];
+    if w.kind != WidgetKind::Table {
+        return None;
+    }
+    let (_, wr) = lay.widget_rect(i)?;
+    table_edit::link_at(&lay.text[w.range.clone()], th, wr.width(), ui, local - wr.min)
 }
 
 fn task_hit(lay: &Layout, local: Pos2, th: &Theme) -> Option<usize> {
