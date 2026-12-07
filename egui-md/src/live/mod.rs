@@ -800,7 +800,11 @@ impl MarkdownEditor {
         #[cfg(feature = "svg-text")]
         crate::svgtext::install(ui.ctx());
         let th = Theme::from_ui(ui);
-        let width = ui.available_width();
+        // colonne de contenu (comme `show`), sans marge : les numéros de titres sont dans le texte
+        let avail = ui.available_width();
+        let col_w = self.max_width.or(self.default_width).map_or(avail, |w| w.min(avail));
+        let col_x = (avail - col_w) * self.align;
+        let width = col_w;
         let (st, text) = self.sync_structure();
         let mut lay = Layout::new(LayoutParams {
             ctx: ui.ctx(),
@@ -814,11 +818,12 @@ impl MarkdownEditor {
             opts: layout::Opts { hide_frontmatter: true, margin_numbers: false, folded: Default::default(), ..self.opts.clone() },
         });
         lay.prepare(0.0..f32::INFINITY);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, lay.height), Sense::hover());
+        let (full, _) = ui.allocate_exact_size(vec2(avail, lay.height), Sense::hover());
+        let rect = Rect::from_min_size(full.min + vec2(col_x, 0.0), vec2(width, lay.height));
         let n = lay.views.len();
         self.exporting = true;
         self.ws.collected.clear();
-        let dirty = self.paint(ui, &lay, rect, rect, &th, 0..=n - 1, false, false);
+        let dirty = self.paint(ui, &lay, rect, full, &th, 0..=n - 1, false, false);
         self.exporting = false;
         if dirty {
             // hauteurs des widgets apprises : l'appel suivant sera exact
