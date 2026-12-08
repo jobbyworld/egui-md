@@ -59,10 +59,20 @@ pub fn keys(ui: &Ui, m: &mut Menu) -> Action {
     act
 }
 
-/// Dessine le menu sous `below` (écran), ou au-dessus (`above_y`) quand la place manque ; défile quand il est
-/// long ; renvoie le choix cliqué.
-pub fn show(ui: &Ui, id: Id, below: Pos2, above_y: f32, m: &Menu) -> Option<usize> {
+/// Résultat du dessin du menu.
+pub struct Shown {
+    /// ligne choisie (clic)
+    pub picked: Option<usize>,
+    /// ligne survolée par la souris : elle devient la ligne active
+    pub hovered: Option<usize>,
+    /// rectangle du menu à l'écran
+    pub rect: egui::Rect,
+}
+
+/// Dessine le menu sous `below` (écran), ou au-dessus (`above_y`) quand la place manque ; défile quand il est long.
+pub fn show(ui: &Ui, id: Id, below: Pos2, above_y: f32, m: &Menu) -> Shown {
     let mut picked = None;
+    let mut hovered = None;
     let screen = ui.ctx().content_rect();
     let want = (m.items.len() as f32 * 24.0 + 12.0).min(320.0);
     let space_below = screen.max.y - below.y - 8.0;
@@ -77,28 +87,33 @@ pub fn show(ui: &Ui, id: Id, below: Pos2, above_y: f32, m: &Menu) -> Option<usiz
     });
     let area = Area::new(id).order(Order::Foreground).constrain(true);
     let area = if up { area.pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(Pos2::new(below.x, above_y)) } else { area.fixed_pos(below) };
-    area.show(ui.ctx(), |ui| {
+    let r = area.show(ui.ctx(), |ui| {
         Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_min_width(180.0);
+            ui.set_min_width(200.0);
+            // barre de défilement qui prend sa place à droite (sinon elle flotte sur le texte)
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
-                for (k, it) in m.items.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let r = ui.selectable_label(k == m.sel, &it.label);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    for (k, it) in m.items.iter().enumerate() {
+                        let text = if it.detail.is_empty() { it.label.clone() } else { format!("{}   {}", it.label, it.detail) };
+                        // toute la largeur de la ligne est cliquable
+                        let r = ui.selectable_label(k == m.sel, text);
+                        if r.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                            hovered = Some(k);
+                        }
                         if k == m.sel && moved {
                             r.scroll_to_me(None);
                         }
-                        if !it.detail.is_empty() {
-                            ui.label(RichText::new(&it.detail).weak().small());
-                        }
-                        if r.clicked() {
+                        // à l'appui : au relâchement, l'éditeur aurait déjà perdu le focus (et le menu avec)
+                        if r.clicked() || (r.hovered() && ui.input(|i| i.pointer.primary_pressed())) {
                             picked = Some(k);
                         }
-                    });
-                }
+                    }
+                });
             });
         });
     });
-    picked
+    Shown { picked, hovered, rect: r.response.rect }
 }
 
 #[cfg(test)]

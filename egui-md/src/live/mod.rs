@@ -107,6 +107,8 @@ pub struct MarkdownEditor {
     /// menu de complétion ouvert ; début de la requête fermée par Échap (ne pas rouvrir)
     menu: Option<complete::Menu>,
     menu_closed: Option<usize>,
+    /// rectangle du menu de complétion à la dernière frame
+    menu_rect: Option<Rect>,
     slash_menu: bool,
     emoji_completion: bool,
     /// recherche ouverte ; occurrences et occurrence courante de la frame ; barre déjà dessinée par `show`
@@ -178,6 +180,7 @@ impl MarkdownEditor {
             wiki: None,
             menu: None,
             menu_closed: None,
+            menu_rect: None,
             slash_menu: true,
             emoji_completion: true,
             search: None,
@@ -786,11 +789,23 @@ impl MarkdownEditor {
         let dirty = self.paint(ui, &kl.1, rect, full, &th, first..=last, focused, moved);
         self.after_paint(ui, &kl.1, rect, full);
         // menu de complétion sous le caret
-        self.update_menu(focused);
-        if let (true, Some(m)) = (focused, self.menu.clone()) {
+        // un appui dans le menu retire le focus à l'éditeur : le menu reste affiché le temps du clic
+        let over_menu = self.menu_rect.is_some_and(|r| ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| r.contains(p)));
+        self.update_menu(focused || (over_menu && self.menu.is_some()));
+        if self.menu.is_none() {
+            self.menu_rect = None;
+        }
+        if let (true, Some(m)) = (focused || over_menu, self.menu.clone()) {
             let cr = kl.1.caret_rect(self.doc.sel.head).translate(origin);
-            if let Some(k) = complete::show(ui, id.with("menu"), cr.left_bottom() + vec2(0.0, 4.0), cr.top() - 4.0, &m) {
+            let shown = complete::show(ui, id.with("menu"), cr.left_bottom() + vec2(0.0, 4.0), cr.top() - 4.0, &m);
+            self.menu_rect = Some(shown.rect);
+            let (picked, hovered) = (shown.picked, shown.hovered);
+            if let (Some(k), Some(cur)) = (hovered, self.menu.as_mut()) {
+                cur.sel = k;
+            }
+            if let Some(k) = picked {
                 self.accept_menu(&m, k, ui.input(|i| i.time));
+                ui.memory_mut(|mem| mem.request_focus(id));
                 self.lay = None;
                 ui.ctx().request_repaint();
             }

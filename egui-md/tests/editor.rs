@@ -702,3 +702,47 @@ fn click_past_the_end_of_a_line_does_not_follow_its_link() {
     click2(&mut h, Pos2::new(560.0, 14.0), Modifiers::NONE);
     assert!(h.state().wiki.is_none());
 }
+
+#[test]
+fn slash_menu_item_can_be_clicked() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness("intro\n\n");
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::COMMAND);
+    type_text(&mut h, "/tableau");
+    h.run();
+    h.get_by_label("Tableau").click();
+    h.run();
+    let t = h.state().text().to_string();
+    assert!(t.contains("| Colonne 1 | Colonne 2 |"), "{t:?}");
+}
+
+#[test]
+fn slash_menu_enter_inserts_the_arrowed_item() {
+    let mut h = harness("intro\n\n");
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::COMMAND);
+    type_text(&mut h, "/callout");
+    h.run();
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    let t = h.state().text().to_string();
+    assert!(t.contains("> [!info] "), "{t:?}");
+}
+
+#[test]
+fn slash_menu_enter_after_many_arrows_on_the_full_list() {
+    let mut h = harness("intro\n\n");
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::COMMAND);
+    type_text(&mut h, "/");
+    h.run();
+    for _ in 0..13 {
+        key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    }
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    let t = h.state().text().to_string();
+    eprintln!("{t:?}");
+    assert!(t.contains("> [!") || t.contains("[!"), "{t:?}");
+}
