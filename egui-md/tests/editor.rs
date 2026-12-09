@@ -323,6 +323,41 @@ fn static_render_returns_headings_and_links() {
     h.snapshot("live_static_numbered");
 }
 
+/// `show_static` (the read-only rendering of finder-rs, which finds a link by the rectangles of `StaticLayout::links`)
+/// lists the links of a paragraph AND those of the cells of a table, in the column finder-rs uses (820 wide, centered)
+#[test]
+fn static_render_lists_the_links_of_table_cells() {
+    let md = "Un [lien](https://ex.com/p) dans un paragraphe.
+
+| a | b |
+|---|---|
+| [lien](https://ex.com/t) | https://ex.org |
+";
+    let mut h = Harness::builder().with_size(Vec2::new(1000.0, 600.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut (MarkdownEditor, Option<egui_md::StaticLayout>)| {
+            s.1 = Some(s.0.show_static(ui));
+        },
+        (
+            {
+                let mut e = MarkdownEditor::new(md);
+                e.set_max_width(Some(820.0));
+                e.set_align(0.5);
+                e
+            },
+            None,
+        ),
+    );
+    h.run();
+    h.run();
+    let st = h.state().1.clone().unwrap();
+    let urls: Vec<&str> = st.links.iter().map(|l| l.url.as_str()).collect();
+    println!("links: {:?}", st.links.iter().map(|l| (l.url.as_str(), l.rect)).collect::<Vec<_>>());
+    assert!(urls.contains(&"https://ex.com/p"), "paragraph link missing: {urls:?}");
+    assert!(urls.contains(&"https://ex.com/t"), "table cell link missing: {urls:?}");
+    assert!(urls.contains(&"https://ex.org"), "table cell bare url missing: {urls:?}");
+    assert!(st.links.iter().all(|l| l.rect.width() > 5.0 && l.rect.height() > 5.0));
+}
+
 #[test]
 fn alt_arrows_move_the_selected_lines() {
     let mut h = harness("- un\n- deux\n- trois\n");

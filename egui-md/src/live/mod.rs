@@ -867,6 +867,19 @@ impl MarkdownEditor {
                 let text: String = b.segs.iter().filter(|s| s.shown).map(|s| &lay.text[s.src.clone()]).collect();
                 out.headings.push(StaticHeading { level, text: text.trim().to_string(), y: o.y - rect.min.y });
             }
+            // les liens des cellules d'une table (rectangles de la table affichée)
+            if let Role::WidgetTop(k) = lay.views[i].role {
+                let w = &lay.st.widgets[k];
+                if w.kind == WidgetKind::Table {
+                    if let Some((_, wr)) = lay.widget_rect(i) {
+                        let scroll = self.table_overflow.unwrap_or(self.overflow) == Overflow::Scroll;
+                        let at = origin + wr.min.to_vec2();
+                        for (r, url) in widgets::table_links(ui, &lay.text[w.range.clone()], &th, if scroll { f32::INFINITY } else { wr.width() }) {
+                            out.links.push(StaticLink { rect: r.translate(at), url });
+                        }
+                    }
+                }
+            }
             if matches!(lay.views[i].role, Role::Hidden | Role::WidgetTop(_)) {
                 continue;
             }
