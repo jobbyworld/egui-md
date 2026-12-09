@@ -262,6 +262,76 @@ pub fn link_at(ui: &Ui, src: &str, th: &Theme, width: f32, p: egui::Vec2) -> Opt
     None
 }
 
+/// Liens (url, rectangle) des cellules d'une table affichée, rectangles relatifs au coin haut-gauche de la table.
+/// Même géométrie que `table_grid` et `link_at` ; sert au rendu statique (`StaticLayout::links`). `avail` : la largeur
+/// donnée à la table (`f32::INFINITY` quand elle défile : largeurs naturelles).
+pub fn table_links(ui: &Ui, src: &str, th: &Theme, avail: f32) -> Vec<(Rect, String)> {
+    let Some(t) = table::parse(src) else { return Vec::new() };
+    let widths = col_widths(&t, th, avail);
+    let mut out = Vec::new();
+    let mut y = 0.0;
+    for r in 0..=t.rows.len() {
+        let h = row_height(ui, &t, r, &widths, th);
+        let row = if r == 0 { &t.header } else { &t.rows[r - 1] };
+        let mut x = 0.0;
+        for (c, w) in widths.iter().enumerate() {
+            let txt = row.get(c).map_or("", |s| s.as_str());
+            let spans: Vec<_> = inline_spans(txt).into_iter().filter(|sp| sp.style & (LINK | WIKI) != 0 && sp.url.is_some()).collect();
+            if !spans.is_empty() {
+                let color = if r == 0 { th.strong } else { th.text };
+                let wrap = w - 16.0;
+                let galley = ui.ctx().fonts_mut(|f| f.layout_job(rich_job(txt, th, th.base, color, wrap)));
+                let dx = match t.align.get(c).copied().unwrap_or_default() {
+                    Align::Center => (wrap - galley.size().x) / 2.0,
+                    Align::Right => wrap - galley.size().x,
+                    _ => 0.0,
+                }
+                .max(0.0);
+                // octet source -> numéro du caractère affiché (les marques de la syntaxe ne sont pas affichées)
+                let mut hidden = vec![false; txt.len()];
+                for sp in inline_spans(txt) {
+                    for m in &sp.marks {
+                        for b in m.clone() {
+                            hidden[b] = true;
+                        }
+                    }
+                }
+                let mut shown_before = vec![0usize; txt.len() + 1];
+                let mut n = 0;
+                for (b, ch) in txt.char_indices() {
+                    for k in b..b + ch.len_utf8() {
+                        shown_before[k] = n;
+                    }
+                    if !hidden[b] {
+                        n += 1;
+                    }
+                }
+                shown_before[txt.len()] = n;
+                let origin = egui::vec2(x + 8.0 + dx, y + 4.0);
+                for sp in spans {
+                    let (a, b) = (shown_before[sp.range.start], shown_before[sp.range.end]);
+                    if b <= a {
+                        continue;
+                    }
+                    let (ca, cb) = (egui::text::CCursor::new(a), egui::text::CCursor::new(b));
+                    let (ra, rb) = (galley.layout_from_cursor(ca).row, galley.layout_from_cursor(cb).row);
+                    let (pa, pb) = (galley.pos_from_cursor(ca), galley.pos_from_cursor(cb));
+                    for row_i in ra..=rb {
+                        let rr = galley.rows[row_i].rect();
+                        let x0 = if row_i == ra { pa.min.x } else { rr.min.x };
+                        let x1 = if row_i == rb { pb.min.x } else { rr.max.x };
+                        let rect = Rect::from_min_max(egui::pos2(x0, rr.min.y), egui::pos2(x1.max(x0), rr.max.y)).translate(origin);
+                        out.push((rect, sp.url.clone().unwrap_or_default()));
+                    }
+                }
+            }
+            x += w;
+        }
+        y += h;
+    }
+    out
+}
+
 /// Lien sous `local` (relatif au coin haut-gauche du texte de la cellule, de largeur `wrap`).
 pub fn cell_link(ui: &Ui, th: &Theme, txt: &str, wrap: f32, align: Align, local: egui::Pos2) -> Option<(String, bool)> {
     let galley = ui.ctx().fonts_mut(|f| f.layout_job(rich_job(txt, th, th.base, th.text, wrap)));
