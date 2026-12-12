@@ -267,6 +267,7 @@ mod tests {
         assert_eq!(embed_size("![[a.png]]"), (None, None));
         assert_eq!(embed_size("![[a.png|200]]"), (Some(200.0), None));
         assert_eq!(embed_size("![[a.png|200x100]]"), (Some(200.0), Some(100.0)));
+        assert_eq!(embed_size("![[a.pdf#page=2|x300]]"), (None, Some(300.0)));
     }
 
     #[test]

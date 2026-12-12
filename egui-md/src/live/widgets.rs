@@ -496,6 +496,7 @@ fn embed(ui: &mut Ui, ws: &mut WidgetState, env: &Env, target: &str, src: &str, 
                     read_only: env.read_only,
                     width: ui.available_width(),
                     height: embed_height(src),
+                    size: crate::media::embed_size(src),
                     id,
                 };
                 egui::Frame::new().stroke(Stroke::new(1.0, th.weak.gamma_multiply(0.4))).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
