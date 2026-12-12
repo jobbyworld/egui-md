@@ -78,6 +78,9 @@ pub struct EmbedCtx<'a> {
     /// hauteur demandée par le lien (`![[x.vues|400]]`, `![[x.vues|auto]]`, `![[x.vues|800x400]]` : la hauteur est la
     /// seconde valeur, sinon la première)
     pub height: EmbedHeight,
+    /// largeur et hauteur écrites dans le lien, en points : `|400` (largeur), `|400x300` (largeur x hauteur), `|x300`
+    /// (hauteur) ; ce qui n'est pas un nombre est None
+    pub size: (Option<f32>, Option<f32>),
     /// identifiant stable de cette inclusion (pour l'état propre au widget)
     pub id: egui::Id,
 }

@@ -59,8 +59,8 @@ pub fn image_uri(src: &str, base: Option<&std::path::Path>) -> String {
     file_uri(&abs)
 }
 
-/// Affiche l'image, ou la raison précise de l'échec du chargement/décodage.
-pub(crate) fn add_image(ui: &mut Ui, img: egui::Image<'_>, w: f32, tint: Color32, scroll: bool) {
+/// Affiche l'image, ou la raison précise de l'échec du chargement/décodage. L'image dans la largeur `w` ; rend la zone où elle est dessinée (None tant qu'elle se charge ou si elle ne se décode pas)
+pub(crate) fn add_image(ui: &mut Ui, img: egui::Image<'_>, w: f32, tint: Color32, scroll: bool) -> Option<egui::Rect> {
     let size = egui::vec2(w, 560.0);
     // défilement : taille naturelle (échelle 1) ; sinon mise à l'échelle dans la largeur
     let img = if scroll {
@@ -75,11 +75,12 @@ pub(crate) fn add_image(ui: &mut Ui, img: egui::Image<'_>, w: f32, tint: Color32
                     .small()
                     .color(Color32::from_rgb(230, 90, 90)),
             );
+            None
         }
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             // on affiche la texture déjà chargée : évite un 2e chargement (avec un autre `SizeHint`) qui échouait
             if scroll {
-                egui::ScrollArea::horizontal()
+                let shown = egui::ScrollArea::horizontal()
                     .id_salt(("mdimgscroll", format!("{:?}", texture.id)))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
@@ -87,22 +88,29 @@ pub(crate) fn add_image(ui: &mut Ui, img: egui::Image<'_>, w: f32, tint: Color32
                             egui::Image::from_texture(texture)
                                 .corner_radius(4.0)
                                 .tint(tint),
-                        );
+                        )
+                        .rect
                     });
+                // the part of the picture that is seen, its clip cut off
+                Some(shown.inner)
             } else {
-                ui.add(
-                    egui::Image::from_texture(texture)
-                        .max_width(w)
-                        .max_height(560.0)
-                        .maintain_aspect_ratio(true)
-                        .corner_radius(4.0)
-                        .tint(tint),
-                );
+                Some(
+                    ui.add(
+                        egui::Image::from_texture(texture)
+                            .max_width(w)
+                            .max_height(560.0)
+                            .maintain_aspect_ratio(true)
+                            .corner_radius(4.0)
+                            .tint(tint),
+                    )
+                    .rect,
+                )
             }
         }
         Ok(egui::load::TexturePoll::Pending { .. }) => {
             ui.spinner();
             ui.ctx().request_repaint();
+            None
         }
     }
 }
@@ -124,6 +132,91 @@ pub(crate) fn render_mermaid(src: &str, theme: &str) -> Rendered {
         Ok(Ok(svg)) => Rendered::Ok(Arc::from(svg.into_bytes())),
         Ok(Err(e)) => Rendered::Err(e.to_string()),
         Err(_) => Rendered::Err("le moteur de rendu a échoué sur ce diagramme".into()),
+    }
+}
+
+/// Un lien d'un diagramme (`click A href "#Titre"`, `click A "[[Note#Titre]]"`) : sa cible telle qu'écrite et sa
+/// zone, en fractions de l'image (de 0 à 1, depuis son coin en haut à gauche).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiagramLink {
+    pub url: String,
+    pub area: egui::Rect,
+}
+
+/// Les liens d'un SVG (`<a href>`) et leur zone : chaque `<a>` devient un groupe nommé dont usvg donne la boîte.
+/// Le texte n'est pas mis en forme (aucune police) : les formes des nœuds suffisent à la zone.
+#[cfg(feature = "svg-text")]
+pub(crate) fn diagram_links(svg: &[u8]) -> Vec<DiagramLink> {
+    use resvg::usvg;
+    let Ok(text) = std::str::from_utf8(svg) else { return Vec::new() };
+    if next_link(text).is_none() {
+        return Vec::new();
+    }
+    let (named, urls) = name_links(text);
+    let Ok(tree) = usvg::Tree::from_str(&named, &usvg::Options::default()) else { return Vec::new() };
+    let size = tree.size();
+    let (w, h) = (size.width(), size.height());
+    if w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    urls.into_iter()
+        .enumerate()
+        .filter_map(|(i, url)| {
+            let b = tree.node_by_id(&format!("egui-md-link-{i}"))?.abs_bounding_box()?;
+            let area = egui::Rect::from_min_max(egui::pos2(b.left() / w, b.top() / h), egui::pos2(b.right() / w, b.bottom() / h));
+            (area.width() > 0.0 && area.height() > 0.0).then_some(DiagramLink { url, area })
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "svg-text"))]
+pub(crate) fn diagram_links(_svg: &[u8]) -> Vec<DiagramLink> {
+    Vec::new()
+}
+
+/// `<a href="u">…</a>` devient `<g id="egui-md-link-N">…</g>` ; rend le texte et les cibles, dans l'ordre
+#[cfg_attr(not(feature = "svg-text"), allow(dead_code))]
+fn name_links(svg: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(svg.len());
+    let mut urls = Vec::new();
+    let mut rest = svg;
+    while let Some(at) = next_link(rest) {
+        out.push_str(&rest[..at]);
+        let Some(end) = rest[at..].find('>') else { break };
+        let tag = &rest[at..at + end + 1];
+        let url = attr(tag, "href").or_else(|| attr(tag, "xlink:href")).unwrap_or_default();
+        out.push_str(&format!("<g id=\"egui-md-link-{}\">", urls.len()));
+        urls.push(unescape(&url));
+        rest = &rest[at + end + 1..];
+    }
+    out.push_str(rest);
+    (out.replace("</a>", "</g>"), urls)
+}
+
+/// Le début du prochain `<a` suivi d'un blanc (un SVG écrit à la main passe à la ligne entre les attributs)
+#[cfg_attr(not(feature = "svg-text"), allow(dead_code))]
+fn next_link(s: &str) -> Option<usize> {
+    s.match_indices("<a").map(|(i, _)| i).find(|i| s.as_bytes().get(i + 2).is_some_and(u8::is_ascii_whitespace))
+}
+
+#[cfg_attr(not(feature = "svg-text"), allow(dead_code))]
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let at = tag.match_indices(&format!("{name}=\"")).map(|(i, _)| i).find(|i| tag.as_bytes()[i - 1].is_ascii_whitespace())? + name.len() + 2;
+    let len = tag[at..].find('"')?;
+    Some(tag[at..at + len].to_owned())
+}
+
+#[cfg_attr(not(feature = "svg-text"), allow(dead_code))]
+fn unescape(s: &str) -> String {
+    s.replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// La cible d'un lien de diagramme : `[[Note#Titre]]` est un lien wiki (rend `Note#Titre`, vrai), le reste une URL
+pub fn diagram_target(url: &str) -> (String, bool) {
+    let u = url.trim();
+    match u.strip_prefix("[[").and_then(|u| u.strip_suffix("]]")) {
+        Some(wiki) => (wiki.split('|').next().unwrap_or(wiki).trim().to_owned(), true),
+        None => (u.to_owned(), false),
     }
 }
 
@@ -267,6 +360,7 @@ mod tests {
         assert_eq!(embed_size("![[a.png]]"), (None, None));
         assert_eq!(embed_size("![[a.png|200]]"), (Some(200.0), None));
         assert_eq!(embed_size("![[a.png|200x100]]"), (Some(200.0), Some(100.0)));
+        assert_eq!(embed_size("![[a.pdf#page=2|x300]]"), (None, Some(300.0)));
     }
 
     #[test]
@@ -311,6 +405,31 @@ mod tests {
 
 
     #[cfg(feature = "mermaid")]
+    #[test]
+    fn the_links_of_a_svg_are_named_groups() {
+        let (named, urls) = name_links(r##"<svg><a href="#Titre"><rect/></a><a target="_blank"
+   xlink:href="[[N&amp;B#T]]"><rect/></a><animate/></svg>"##);
+        assert_eq!(named, r##"<svg><g id="egui-md-link-0"><rect/></g><g id="egui-md-link-1"><rect/></g><animate/></svg>"##);
+        assert_eq!(urls, ["#Titre", "[[N&B#T]]"]);
+        assert_eq!(diagram_target(" [[Autre note#Titre|vu]] "), ("Autre note#Titre".to_owned(), true));
+        assert_eq!(diagram_target("#Titre"), ("#Titre".to_owned(), false));
+    }
+
+    #[cfg(all(feature = "mermaid", feature = "svg-text"))]
+    #[test]
+    fn a_click_of_mermaid_gives_the_zone_of_its_node() {
+        let src = "flowchart LR\n  A[Début] --> B[Fin]\n  click A href \"#Introduction\"\n  click B \"[[Autre note#Suite]]\"\n";
+        let Rendered::Ok(svg) = render_mermaid(src, "default") else { panic!("rendered") };
+        let links = diagram_links(&svg);
+        assert_eq!(links.iter().map(|l| l.url.as_str()).collect::<Vec<_>>(), ["#Introduction", "[[Autre note#Suite]]"]);
+        let (a, b) = (links[0].area, links[1].area);
+        for r in [a, b] {
+            assert!(r.min.x >= 0.0 && r.min.y >= 0.0 && r.max.x <= 1.0 && r.max.y <= 1.0, "{r:?}");
+            assert!(r.width() > 0.05 && r.height() > 0.05, "{r:?}");
+        }
+        assert!(a.max.x <= b.min.x, "A left of B: {a:?} {b:?}");
+    }
+
     #[test]
     fn mermaid_renders_and_survives_garbage() {
         assert!(matches!(

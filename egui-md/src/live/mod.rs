@@ -645,7 +645,10 @@ impl MarkdownEditor {
         let shift = ui.input(|i| i.modifiers.shift);
         let pressed = ui.input(|i| i.pointer.primary_pressed());
         // clic dans une table affichée : édition de la cellule (le focus va au champ de la cellule)
-        let in_table = pointer.is_some_and(|p| self.table_rect.is_some_and(|r| r.contains(p)) || self.fm_rect.is_some_and(|r| r.contains(p)));
+        // un appui sur le nœud lié d'un diagramme est pour son lien (zones de la frame d'avant, redessinées plus bas)
+        let diagram_links = std::mem::take(&mut self.ws.link_rects);
+        let over_diagram_link = pointer.is_some_and(|p| diagram_links.iter().any(|r| r.contains(p)));
+        let in_table = over_diagram_link || pointer.is_some_and(|p| self.table_rect.is_some_and(|r| r.contains(p)) || self.fm_rect.is_some_and(|r| r.contains(p)));
         // la cellule visée : à l'appui on ne fait rien (le caret n'entre pas dans la table), l'édition
         // commence au relâchement (un clic terminé hors du champ lui retirerait le focus)
         let over_table = match pointer {
@@ -1116,6 +1119,10 @@ impl MarkdownEditor {
                 };
                 if let Some(gi) = self.ws.jump.take() {
                     self.scroll_to = Some(gi);
+                    ui.ctx().request_repaint();
+                }
+                if let Some(link) = self.ws.link.take() {
+                    self.pending_link = Some(link);
                     ui.ctx().request_repaint();
                 }
                 dirty |= lay.record_widget_h(k, h, wr.height());

@@ -781,3 +781,107 @@ fn slash_menu_enter_after_many_arrows_on_the_full_list() {
     eprintln!("{t:?}");
     assert!(t.contains("> [!") || t.contains("[!"), "{t:?}");
 }
+
+// ------------------------------------------------------------------ liens des diagrammes et des SVG
+
+#[cfg(feature = "svg-text")]
+fn link_harness(ed: MarkdownEditor) -> Harness<'static, S> {
+    Harness::builder().with_max_steps(64).with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut S| {
+            egui_extras::install_image_loaders(ui.ctx());
+            let o = s.ed.show(ui);
+            if o.link_clicked.is_some() {
+                s.link = o.link_clicked;
+            }
+            if o.wikilink_clicked.is_some() {
+                s.wiki = o.wikilink_clicked;
+            }
+        },
+        S { ed, link: None, wiki: None },
+    )
+}
+
+/// The points where the hand shows (a linked zone), once the picture is drawn (a diagram is drawn in a thread)
+#[cfg(feature = "svg-text")]
+fn hands(h: &mut Harness<'_, S>) -> Vec<Pos2> {
+    for _ in 0..100 {
+        h.step();
+        let mut found = Vec::new();
+        for y in (0..300).step_by(8) {
+            for x in (0..600).step_by(8) {
+                let pos = Pos2::new(x as f32, y as f32);
+                h.event(Event::PointerMoved(pos));
+                h.step();
+                if h.output().platform_output.cursor_icon == egui::CursorIcon::PointingHand {
+                    found.push(pos);
+                }
+            }
+        }
+        if !found.is_empty() {
+            return found;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    panic!("no hand over the picture");
+}
+
+/// One frame for the press, one for the release (a press held 0.8 s is not a click)
+#[cfg(feature = "svg-text")]
+fn tap(h: &mut Harness<'_, S>, pos: Pos2) {
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    h.step();
+}
+
+#[cfg(feature = "svg-text")]
+fn leftmost_and_rightmost(points: &[Pos2]) -> (Pos2, Pos2) {
+    let a = *points.iter().min_by(|p, q| p.x.total_cmp(&q.x)).unwrap();
+    let b = *points.iter().max_by(|p, q| p.x.total_cmp(&q.x)).unwrap();
+    (a, b)
+}
+
+/// Un nœud d'un diagramme mermaid lié (`click A href "#Titre"`, `click B "[[Note#Titre]]"`) : la main au survol, et
+/// le clic rendu comme un lien de l'éditeur, sans placer le caret dans le diagramme
+#[cfg(all(feature = "mermaid", feature = "svg-text"))]
+#[test]
+fn a_click_on_a_linked_node_of_mermaid_follows_its_link() {
+    let md = "```mermaid\nflowchart LR\n  A[Début] --> B[Fin]\n  click A href \"#Introduction\"\n  click B \"[[Autre note#Suite]]\"\n```\n\nFin du texte.\n";
+    let mut h = link_harness(MarkdownEditor::new(md));
+    let (a, b) = leftmost_and_rightmost(&hands(&mut h));
+    let sel = h.state().ed.doc.sel;
+    tap(&mut h, a);
+    assert_eq!(h.state().link.as_deref(), Some("#Introduction"));
+    assert!(h.state().wiki.is_none());
+    tap(&mut h, b);
+    assert_eq!(h.state().wiki.as_deref(), Some("Autre note#Suite"));
+    assert_eq!(h.state().ed.text(), md, "nothing typed");
+    assert_eq!(h.state().ed.doc.sel, sel, "the caret stays where it was: the diagram is not opened as source");
+}
+
+/// Les `<a href>` d'un SVG du disque : une cible relative l'est au dossier du SVG
+#[cfg(feature = "svg-text")]
+#[test]
+fn a_click_on_a_link_of_a_svg_file_follows_it() {
+    let dir = std::env::temp_dir().join(format!("egui-md-svg-links-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("img")).unwrap();
+    std::fs::write(
+        dir.join("img/schema.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="300" height="100">
+  <a href="#Contexte"><rect x="10" y="10" width="100" height="80" fill="#ccf"/></a>
+  <a
+     xlink:href="autre.md#Suite"><rect x="190" y="10" width="100" height="80" fill="#fcc"/></a>
+</svg>"##,
+    )
+    .unwrap();
+    let mut ed = MarkdownEditor::new("![schéma](img/schema.svg)\n\nFin.\n");
+    ed.set_base_dir(&dir);
+    let mut h = link_harness(ed);
+    let (a, b) = leftmost_and_rightmost(&hands(&mut h));
+    tap(&mut h, a);
+    assert_eq!(h.state().link.as_deref(), Some("#Contexte"));
+    tap(&mut h, b);
+    assert_eq!(h.state().link.as_deref(), Some("img/autre.md#Suite"));
+}

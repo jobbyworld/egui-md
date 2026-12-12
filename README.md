@@ -34,7 +34,7 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 | Code | coloration (syntect, Gherkin intégré), langage affiché, fences visibles seulement dans le bloc |
 | Callouts | `> [!type]± titre` teintés, titre par défaut, repliés (`-`) tant que le caret n'y est pas |
 | Tables | grille ; clic dans une cellule pour l'éditer, Tab / Entrée, clic droit : lignes, colonnes, alignement |
-| Images, Mermaid | `![alt\|400](src)` seule sur sa ligne, ```` ```mermaid ```` (rendu en arrière-plan) ; caret dedans : source + aperçu dessous |
+| Images, Mermaid | `![alt\|400](src)` seule sur sa ligne, ```` ```mermaid ```` (rendu en arrière-plan) ; caret dedans : source + aperçu dessous ; `click A href "#Titre"` / `click A "[[Note#Titre]]"` : un clic sur le nœud rend `link_clicked` / `wikilink_clicked` ; de même les `<a href>` d’une image SVG du disque |
 | Inclusions | `![[note#section]]` (titres décalés et numérotés à la suite), images, formats de l'hôte (`EmbedHost`) |
 | Frontmatter | panneau « Propriétés » typé (`PropertyHost`) ; caret dedans : source YAML |
 | Saisie | menu `/`, émojis `:nom`, complétion `[[` (`WikiHost::suggest`), Cmd+B / Cmd+I, Alt+↑ / Alt+↓ déplacent les lignes, IME |
