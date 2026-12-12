@@ -647,6 +647,7 @@ impl MarkdownEditor {
         // clic dans une table affichée : édition de la cellule (le focus va au champ de la cellule)
         // un appui sur le nœud lié d'un diagramme est pour son lien (zones de la frame d'avant, redessinées plus bas)
         let diagram_links = std::mem::take(&mut self.ws.link_rects);
+        self.ws.static_links.clear();
         let over_diagram_link = pointer.is_some_and(|p| diagram_links.iter().any(|r| r.contains(p)));
         let in_table = over_diagram_link || pointer.is_some_and(|p| self.table_rect.is_some_and(|r| r.contains(p)) || self.fm_rect.is_some_and(|r| r.contains(p)));
         // la cellule visée : à l'appui on ne fait rien (le caret n'entre pas dans la table), l'édition
@@ -853,6 +854,7 @@ impl MarkdownEditor {
         let n = lay.views.len();
         self.exporting = true;
         self.ws.collected.clear();
+        self.ws.static_links.clear();
         let dirty = self.paint(ui, &lay, rect, full, &th, 0..=n - 1, false, false);
         self.exporting = false;
         if dirty {
@@ -893,6 +895,8 @@ impl MarkdownEditor {
                 }
             }
         }
+        // les nœuds liés des diagrammes et des SVG (leur cible telle qu'écrite)
+        out.links.append(&mut self.ws.static_links);
         // titres et liens des notes incluses (signets et liens du PDF)
         for (top, sl) in self.ws.collected.drain(..) {
             for h in sl.headings {

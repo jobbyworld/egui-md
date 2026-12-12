@@ -885,3 +885,38 @@ fn a_click_on_a_link_of_a_svg_file_follows_it() {
     tap(&mut h, b);
     assert_eq!(h.state().link.as_deref(), Some("img/autre.md#Suite"));
 }
+
+/// Un rendu statique (l'aide d'une application) donne les liens d'un SVG `bytes://` dans `StaticLayout::links`, avec
+/// leur zone à l'écran
+#[cfg(feature = "svg-text")]
+#[test]
+fn the_static_render_gives_the_links_of_a_svg_of_bytes() {
+    const SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100">
+  <a href="help:gauche"><rect x="10" y="10" width="100" height="80" fill="#ccf"/></a>
+  <a href="help:droite#chapitre"><rect x="190" y="10" width="100" height="80" fill="#fcc"/></a>
+</svg>"##;
+    struct St {
+        ed: MarkdownEditor,
+        links: Vec<egui_md::StaticLink>,
+    }
+    let mut h = Harness::builder().with_max_steps(64).with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut St| {
+            egui_extras::install_image_loaders(ui.ctx());
+            ui.ctx().include_bytes("bytes://aide/schema.svg", SVG);
+            s.links = s.ed.show_static(ui).links;
+        },
+        St { ed: MarkdownEditor::new("![schéma](bytes://aide/schema.svg)\n\nFin.\n"), links: Vec::new() },
+    );
+    let mut urls = Vec::new();
+    for _ in 0..50 {
+        h.step();
+        urls = h.state().links.iter().map(|l| l.url.clone()).collect::<Vec<_>>();
+        if !urls.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(urls, ["help:gauche", "help:droite#chapitre"]);
+    let (a, b) = (h.state().links[0].rect, h.state().links[1].rect);
+    assert!(a.max.x <= b.min.x && a.width() > 10.0 && a.height() > 10.0, "{a:?} {b:?}");
+}
