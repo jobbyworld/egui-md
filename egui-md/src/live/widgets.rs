@@ -7,12 +7,13 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use md_core::live::syntax::{BOLD, CODE, ITAL, LINK, MARK, STRIKE, WIKI, WidgetKind, inline_spans};
 
-use crate::media::{MermaidChan, Rendered, add_image, embed_height, extract, hash_of, image_uri, render_mermaid, shift_headings};
+use crate::media::{DiagramLink, MermaidChan, Rendered, add_image, diagram_links, diagram_target, embed_height, extract, hash_of, image_uri, render_mermaid, shift_headings};
 use crate::table::{self, Align};
 use crate::theme::Theme;
 use crate::{EmbedCtx, EmbedHost, IncludeResolver};
@@ -28,6 +29,12 @@ pub struct WidgetState {
     pub collected: Vec<(f32, crate::StaticLayout)>,
     /// titre (rang) choisi dans une table des matières à cette frame
     pub jump: Option<usize>,
+    /// les liens de chaque diagramme rendu (même clé que `mermaid`)
+    links: HashMap<u64, Arc<[DiagramLink]>>,
+    /// lien d'un diagramme cliqué à cette frame : la cible et vrai pour un lien wiki
+    pub link: Option<(String, bool)>,
+    /// les zones cliquables des diagrammes à la dernière frame : un appui là n'est pas pour le texte
+    pub link_rects: Vec<egui::Rect>,
 }
 
 /// Contexte fourni par l'éditeur.
@@ -89,7 +96,7 @@ pub fn show(ui: &mut Ui, ws: &mut WidgetState, env: &Env, kind: &WidgetKind, src
     let r = ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(id), |ui| {
         ui.set_width(rect.width());
         match kind {
-            WidgetKind::Image { src: s, width, .. } => image(ui, env, s, *width),
+            WidgetKind::Image { src: s, width, .. } => image(ui, ws, env, s, *width),
             WidgetKind::Mermaid => mermaid(ui, ws, env, src),
             WidgetKind::Table => table(ui, env, src),
             WidgetKind::Embed { target, .. } => embed(ui, ws, env, target, src, id),
@@ -121,13 +128,52 @@ fn toc(ui: &mut Ui, ws: &mut WidgetState, env: &Env) {
     });
 }
 
-fn image(ui: &mut Ui, env: &Env, src: &str, width: Option<f32>) {
+fn image(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str, width: Option<f32>) {
     let uri = image_uri(src, env.base_dir);
     let mut w = width.unwrap_or(ui.available_width()).min(ui.available_width());
     if let Some(m) = env.max_image_width {
         w = w.min(m);
     }
-    add_image(ui, egui::Image::new(uri), w, Color32::WHITE, env.image_scroll && width.is_none());
+    let links = svg_file_links(ws, env, src);
+    let shown = add_image(ui, egui::Image::new(uri), w, Color32::WHITE, env.image_scroll && width.is_none());
+    if let (Some(shown), Some((key, links))) = (shown, links) {
+        diagram_clicks(ui, ws, &links, shown, key);
+    }
+}
+
+/// Les liens (`<a href>`) d'un SVG du disque, lus une fois par date du fichier. Une cible relative (`autre.md#Titre`)
+/// l'est au dossier du SVG : elle est récrite pour la note (`img/autre.md#Titre` pour `img/schema.svg`) ; `#Titre`,
+/// `[[Note]]` et les adresses restent telles quelles.
+fn svg_file_links(ws: &mut WidgetState, env: &Env, src: &str) -> Option<(u64, Arc<[DiagramLink]>)> {
+    let local = src.strip_prefix("file://").unwrap_or(src);
+    if !local.to_ascii_lowercase().ends_with(".svg") || local.contains("://") {
+        return None;
+    }
+    let path = Path::new(local);
+    let path = if path.is_absolute() { path.to_path_buf() } else { env.base_dir.map_or_else(|| path.to_path_buf(), |b| b.join(path)) };
+    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    let key = hash_of((&path, modified));
+    if let Some(links) = ws.links.get(&key) {
+        return Some((key, links.clone()));
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    let dir = Path::new(src).parent().filter(|d| !d.as_os_str().is_empty() && !Path::new(src).is_absolute());
+    let links: Arc<[DiagramLink]> = diagram_links(&bytes)
+        .into_iter()
+        .map(|mut l| {
+            let u = l.url.trim();
+            let relative = !u.is_empty() && !u.starts_with(['#', '/']) && !u.starts_with("[[") && !u.split(['/', '#', '?']).next().unwrap_or("").contains(':');
+            if let (true, Some(d)) = (relative, dir) {
+                l.url = format!("{}/{u}", crate::media::slash(d));
+            }
+            l
+        })
+        .collect();
+    if ws.links.len() > 256 {
+        ws.links.clear();
+    }
+    ws.links.insert(key, links.clone());
+    Some((key, links))
 }
 
 /// Corps d'un bloc ```` ```mermaid ```` (sans les fences).
@@ -163,17 +209,40 @@ fn mermaid(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str) {
     }
     if ws.mermaid.len() > 128 {
         ws.mermaid.retain(|k, _| *k == key);
+        ws.links.retain(|k, _| *k == key);
     }
     match ws.mermaid.get(&key) {
         Some(Rendered::Ok(svg)) => {
+            let links = ws.links.entry(key).or_insert_with(|| diagram_links(svg).into()).clone();
             let img = egui::Image::from_bytes(format!("bytes://mermaid-{key:x}.svg"), egui::load::Bytes::Shared(svg.clone()));
-            add_image(ui, img, ui.available_width(), Color32::WHITE, env.image_scroll);
+            if let Some(shown) = add_image(ui, img, ui.available_width(), Color32::WHITE, env.image_scroll) {
+                diagram_clicks(ui, ws, &links, shown, key);
+            }
         }
         Some(Rendered::Err(e)) => {
             ui.label(RichText::new(format!("⚠ Mermaid : {e}")).small().color(Color32::from_rgb(230, 90, 90)));
         }
         None => {
             ui.spinner();
+        }
+    }
+}
+
+/// Les nœuds liés d'un diagramme dessiné dans `shown` : la main au survol, la cible en bulle, le clic rendu comme un
+/// lien de l'éditeur (`Output::link_clicked` ou `wikilink_clicked`)
+fn diagram_clicks(ui: &mut Ui, ws: &mut WidgetState, links: &[DiagramLink], shown: egui::Rect, key: u64) {
+    let clip = ui.clip_rect();
+    for (i, link) in links.iter().enumerate() {
+        let a = link.area;
+        let r = egui::Rect::from_min_max(shown.lerp_inside(a.min.to_vec2()), shown.lerp_inside(a.max.to_vec2())).intersect(clip);
+        if !r.is_positive() {
+            continue;
+        }
+        ws.link_rects.push(r);
+        let resp = ui.interact(r, ui.id().with(("mermaid-link", key, i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = resp.on_hover_text(link.url.as_str());
+        if resp.clicked() {
+            ws.link = Some(diagram_target(&link.url));
         }
     }
 }
@@ -474,7 +543,7 @@ fn embed(ui: &mut Ui, ws: &mut WidgetState, env: &Env, target: &str, src: &str, 
     let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if IMAGE_EXT.contains(&ext.as_str()) {
         let w = crate::media::embed_size(src).0;
-        image(ui, env, name, w);
+        image(ui, ws, env, name, w);
         return;
     }
     if !ext.is_empty() && ext != "md" {
