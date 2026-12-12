@@ -35,6 +35,8 @@ pub struct WidgetState {
     pub link: Option<(String, bool)>,
     /// les zones cliquables des diagrammes à la dernière frame : un appui là n'est pas pour le texte
     pub link_rects: Vec<egui::Rect>,
+    /// les liens des diagrammes dessinés par un rendu statique, avec leur zone à l'écran (`StaticLayout::links`)
+    pub static_links: Vec<crate::StaticLink>,
 }
 
 /// Contexte fourni par l'éditeur.
@@ -134,7 +136,7 @@ fn image(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str, width: Option<
     if let Some(m) = env.max_image_width {
         w = w.min(m);
     }
-    let links = svg_file_links(ws, env, src);
+    let links = svg_file_links(ws, env, src).or_else(|| svg_loaded_links(ui, ws, &uri));
     let shown = add_image(ui, egui::Image::new(uri), w, Color32::WHITE, env.image_scroll && width.is_none());
     if let (Some(shown), Some((key, links))) = (shown, links) {
         diagram_clicks(ui, ws, &links, shown, key);
@@ -172,6 +174,22 @@ fn svg_file_links(ws: &mut WidgetState, env: &Env, src: &str) -> Option<(u64, Ar
     if ws.links.len() > 256 {
         ws.links.clear();
     }
+    ws.links.insert(key, links.clone());
+    Some((key, links))
+}
+
+/// Les liens d'un SVG qui n'est pas un fichier (`bytes://…` donné par l'hôte avec `ctx.include_bytes`) : ses octets
+/// viennent des loaders d'egui ; les cibles restent telles quelles
+fn svg_loaded_links(ui: &Ui, ws: &mut WidgetState, uri: &str) -> Option<(u64, Arc<[DiagramLink]>)> {
+    if !uri.starts_with("bytes://") || !uri.to_ascii_lowercase().ends_with(".svg") {
+        return None;
+    }
+    let egui::load::BytesPoll::Ready { bytes, .. } = ui.ctx().try_load_bytes(uri).ok()? else { return None };
+    let key = hash_of((uri, bytes.len()));
+    if let Some(links) = ws.links.get(&key) {
+        return Some((key, links.clone()));
+    }
+    let links: Arc<[DiagramLink]> = diagram_links(&bytes).into();
     ws.links.insert(key, links.clone());
     Some((key, links))
 }
@@ -239,6 +257,7 @@ fn diagram_clicks(ui: &mut Ui, ws: &mut WidgetState, links: &[DiagramLink], show
             continue;
         }
         ws.link_rects.push(r);
+        ws.static_links.push(crate::StaticLink { rect: r, url: link.url.clone() });
         let resp = ui.interact(r, ui.id().with(("mermaid-link", key, i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let resp = resp.on_hover_text(link.url.as_str());
         if resp.clicked() {
