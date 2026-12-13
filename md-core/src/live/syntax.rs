@@ -279,8 +279,18 @@ pub enum WidgetKind {
     Callout { ty: String, fold: Option<char>, title: String },
     /// frontmatter YAML (panneau de propriétés)
     Frontmatter,
-    /// `[TOC]`, `[[_TOC_]]`, `[[toc]]` ou `<!-- toc -->` seul sur sa ligne : table des matières générée
-    Toc,
+    /// `[TOC]`, `[[_TOC_]]`, `[[toc]]` ou `<!-- toc -->` seul sur sa ligne : table des matières générée.
+    /// Options après le mot `toc` (voir [`parse_toc_line`]) : `[TOC niveaux=2 local]`.
+    Toc(TocOptions),
+}
+
+/// Réglages d'un bloc `[TOC]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TocOptions {
+    /// nombre de niveaux affichés, comptés depuis le premier niveau de la table (tous si `None`)
+    pub levels: Option<usize>,
+    /// seulement les sous-titres de la section où est le bloc : une table des matières du chapitre
+    pub local: bool,
 }
 
 impl Structure {
@@ -466,8 +476,8 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
             }
             LineKind::Text if l.cls.quote == 0 && l.cls.list.is_none() => {
                 let t = lt.trim();
-                if is_toc_line(t) {
-                    out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: WidgetKind::Toc });
+                if let Some(o) = parse_toc_line(t) {
+                    out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: WidgetKind::Toc(o) });
                 } else if let Some(k) = parse_image_line(t).or_else(|| parse_embed_line(t)) {
                     out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: k });
                 } else if t.starts_with('|') && i + 1 < lines.len() && is_table_sep(&text[lines[i + 1].start..lines[i + 1].end]) {
@@ -500,8 +510,42 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
 
 /// Marqueur de table des matières : `[TOC]`, `[[_TOC_]]`, `[[toc]]`, `<!-- toc -->` (casse libre).
 pub fn is_toc_line(t: &str) -> bool {
+    parse_toc_line(t).is_some()
+}
+
+/// Marqueur de table des matières et ses options, séparées par des espaces après le mot `toc` :
+/// - `niveaux=N` (ou `levels=`, `max=`) : N niveaux de titres, comptés depuis le premier niveau de la table ;
+/// - `local` (ou `local=oui`, `chapitre`) : seulement les sous-titres de la section où est le bloc.
+///
+/// `[TOC niveaux=2 local]`, `[[toc local]]`, `<!-- toc niveaux=3 -->`. Une option inconnue : pas une table des matières.
+pub fn parse_toc_line(t: &str) -> Option<TocOptions> {
     let t = t.trim().to_ascii_lowercase();
-    matches!(t.as_str(), "[toc]" | "[[_toc_]]" | "[[toc]]" | "<!-- toc -->" | "<!--toc-->")
+    let inner = if let Some(r) = t.strip_prefix("<!--").and_then(|r| r.strip_suffix("-->")) {
+        r
+    } else if let Some(r) = t.strip_prefix("[[").and_then(|r| r.strip_suffix("]]")) {
+        r
+    } else {
+        t.strip_prefix('[').and_then(|r| r.strip_suffix(']'))?
+    };
+    let mut words = inner.split_whitespace();
+    if !matches!(words.next()?, "toc" | "_toc_") {
+        return None;
+    }
+    let yes = |v: &str| match v {
+        "oui" | "yes" | "true" | "1" => Some(true),
+        "non" | "no" | "false" | "0" => Some(false),
+        _ => None,
+    };
+    let mut o = TocOptions::default();
+    for w in words {
+        match w.split_once('=') {
+            Some(("niveaux" | "niveau" | "levels" | "max", n)) => o.levels = Some(n.parse::<usize>().ok().filter(|n| *n > 0)?),
+            Some(("local" | "chapitre", v)) => o.local = yes(v)?,
+            None if matches!(w, "local" | "chapitre") => o.local = true,
+            _ => return None,
+        }
+    }
+    Some(o)
 }
 
 /// `![alt](src)` / `![alt|400](src)` / `![alt|800x400](src)` occupant toute la ligne.
@@ -735,6 +779,23 @@ impl InlineCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toc_markers_and_their_options() {
+        let o = |levels, local| Some(TocOptions { levels, local });
+        assert_eq!(parse_toc_line("[TOC]"), o(None, false));
+        assert_eq!(parse_toc_line("[[_TOC_]]"), o(None, false));
+        assert_eq!(parse_toc_line("<!-- toc -->"), o(None, false));
+        assert_eq!(parse_toc_line("[TOC niveaux=2 local]"), o(Some(2), true));
+        assert_eq!(parse_toc_line("[[toc levels=3]]"), o(Some(3), false));
+        assert_eq!(parse_toc_line("<!-- toc local=oui max=1 -->"), o(Some(1), true));
+        assert_eq!(parse_toc_line("[TOC chapitre local=non]"), o(None, false));
+        // une option inconnue ou une valeur invalide : du texte
+        assert_eq!(parse_toc_line("[TOC couleur=bleu]"), None);
+        assert_eq!(parse_toc_line("[TOC niveaux=0]"), None);
+        assert_eq!(parse_toc_line("[TOC local=peut-être]"), None);
+        assert_eq!(parse_toc_line("[tocs]"), None);
+    }
 
     #[test]
     fn classify_prefixes() {

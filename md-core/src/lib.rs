@@ -222,7 +222,7 @@ fn split(src: &str) -> Vec<(BlockKind, String)> {
                             let p = body[s..range.end].trim();
                             let kind = if p.starts_with("![[") && p.ends_with("]]") && !p[3..p.len() - 2].contains("]]") {
                                 Some(BlockKind::Include)
-                            } else if p.eq_ignore_ascii_case("[toc]") {
+                            } else if crate::live::syntax::is_toc_line(p) {
                                 Some(BlockKind::Toc)
                             } else if n == 1 && para_only_image && p.starts_with("![") {
                                 Some(BlockKind::Image)

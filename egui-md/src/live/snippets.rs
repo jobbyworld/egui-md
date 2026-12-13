@@ -116,6 +116,7 @@ const SLASH: &[(&str, &str, &str, bool)] = &[
     ("Wikilink", "wikilink lien note", "[[$0]]", false),
     ("Lien", "lien link url", "[$0](https://)", false),
     ("Table des matières", "toc sommaire table matieres", "[TOC]\n", true),
+    ("Sommaire du chapitre", "toc sommaire chapitre section local", "[TOC local niveaux=2]\n", true),
     ("Émoji", "emoji emoticone smiley", ":$0", false),
     ("Séparateur", "separateur hr ligne", "---\n", true),
 ];

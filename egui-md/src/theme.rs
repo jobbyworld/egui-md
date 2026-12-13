@@ -13,7 +13,14 @@ pub struct Theme {
     pub accent: Color32,
     pub sel_fill: Color32,
     pub mono: FontId,
+    /// fond des blocs encadrés (code, diagrammes) : un peu plus sombre que la page en thème sombre
+    pub block_bg: Color32,
+    /// bordure fine des blocs encadrés et des séparateurs
+    pub border: Color32,
 }
+
+/// Taille du texte normal de l'éditeur (celle de Claude) ; titres et code en sont des multiples.
+pub const TEXT_SIZE: f32 = 15.0;
 
 impl Theme {
     pub fn from_ui(ui: &Ui) -> Self {
@@ -29,11 +36,18 @@ impl Theme {
             code_bg: v.extreme_bg_color,
             accent: v.selection.bg_fill,
             sel_fill: v.selection.bg_fill.gamma_multiply(0.45),
-            mono: FontId::monospace(base * 0.95),
+            mono: FontId::monospace(base * 0.87),
+            block_bg: lerp(v.panel_fill, v.extreme_bg_color, if v.dark_mode { 0.35 } else { 0.6 }),
+            border: v.weak_text_color().gamma_multiply(0.3),
         }
     }
 
     pub fn heading_size(&self, level: usize) -> f32 {
-        self.base * [1.9, 1.6, 1.35, 1.2, 1.1, 1.0][level.clamp(1, 6) - 1]
+        self.base * [1.8, 1.43, 1.15, 1.05, 1.0, 1.0][level.clamp(1, 6) - 1]
     }
+}
+
+fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_premultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
 }
