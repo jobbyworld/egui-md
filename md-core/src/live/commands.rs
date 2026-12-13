@@ -117,8 +117,11 @@ pub fn enter(d: &mut Doc, st: &Structure, plain: bool, now: f64) {
     let h = d.sel.min();
     let l = st.line(h);
     if plain || l.is_code() {
+        // une ligne de code garde son préfixe de citation (bloc dans une admonition) et son indentation
         let ind: String = if l.is_code() {
-            d.text[l.start..l.end].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+            let q = &d.text[l.start..l.content()];
+            let lead: String = d.text[l.content()..l.end].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+            format!("{q}{lead}")
         } else {
             String::new()
         };
@@ -286,6 +289,7 @@ mod tests {
         assert_eq!(run("> q", 3, |d, st| enter(d, st, false, 0.0)), "> q\n> ");
         assert_eq!(run("- a\n- ", 6, |d, st| enter(d, st, false, 0.0)), "- a\n");
         assert_eq!(run("```\n  x\n```", 7, |d, st| enter(d, st, false, 0.0)), "```\n  x\n  \n```");
+        assert_eq!(run("> ```\n>   x\n> ```", 11, |d, st| enter(d, st, false, 0.0)), "> ```\n>   x\n>   \n> ```");
     }
 
     #[test]

@@ -550,45 +550,34 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
     let mut raw_toggle = false;
     let has_raw = p.raw.is_some();
     // à la Claude : pas de boîte, des lignes « nom | valeur » et un trait fin dessous. Ouvert, le chevron de repli est
-    // dans la marge de gauche (au survol) ; replié, il reste une ligne « Propriétés (n) ».
+    // à droite sur ce trait (au survol) ; replié, il reste une ligne « Propriétés (n) » et son chevron à droite.
     let panel_id = base.with("panel");
     let panel_hovered = hovered_last_frame(ui, panel_id);
     let shown = egui::Frame::new()
         .inner_margin(Margin { left: 0, right: 0, top: 2, bottom: 10 })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            if open && !has_raw {
-                let top = ui.cursor().min;
-                let row_h = ui.text_style_height(&egui::TextStyle::Body);
-                let hit = egui::Rect::from_center_size(egui::pos2(top.x - 12.0, top.y + row_h / 2.0 + 2.0), egui::vec2(16.0, 16.0));
-                let r = ui.interact(hit, base.with("fold"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                crate::a11y::label(ui.ctx(), r.id, "Replier les propriétés");
-                if panel_hovered || r.hovered() {
-                    crate::style::triangle(ui, hit.shrink(4.0), true, if r.hovered() { th.strong } else { th.weak });
-                }
-                if r.on_hover_text("Replier les propriétés").clicked() {
-                    *p.open = false;
-                }
-            }
             if !open || has_raw {
             ui.horizontal(|ui| {
-                let (cr, cresp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
-                crate::style::triangle(ui, cr, open, if cresp.hovered() { th.strong } else { th.weak });
                 let lresp = ui.add(
                     egui::Label::new(RichText::new(format!("Propriétés ({})", parsed.entries.len())).color(th.weak))
                         .sense(egui::Sense::click()),
                 );
-                if cresp.clicked() || lresp.clicked() {
-                    *p.open = !open;
-                }
-                if has_raw {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // le chevron à droite (la marge de gauche est celle du sommaire flottant)
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (cr, cresp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                    crate::style::chevron(ui, cr, open, if cresp.hovered() || lresp.hovered() { th.strong } else { th.weak });
+                    crate::a11y::label(ui.ctx(), cresp.id, if open { "Replier les propriétés" } else { "Déplier les propriétés" });
+                    if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || lresp.clicked() {
+                        *p.open = !open;
+                    }
+                    if has_raw {
                         let label = if raw_mode { "formulaire" } else { "source YAML" };
                         if ui.small_button(label).clicked() {
                             raw_toggle = true;
                         }
-                    });
-                }
+                    }
+                });
             });
             }
             if !open {
@@ -717,6 +706,19 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
     remember_rect(ui, panel_id, shown.response.rect);
     let r = shown.response.rect;
     ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, th.border));
+    // ouvert : le chevron de repli à droite, sur le trait du bas (au survol du panneau)
+    if open && !has_raw {
+        let hit = egui::Rect::from_center_size(egui::pos2(r.right() - 9.0, r.bottom() - 0.5), egui::vec2(18.0, 18.0));
+        let cr = ui.interact(hit, base.with("fold"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::a11y::label(ui.ctx(), cr.id, "Replier les propriétés");
+        if panel_hovered || cr.hovered() {
+            ui.painter().rect_filled(hit.shrink2(egui::vec2(1.0, 4.0)), 0.0, ui.visuals().panel_fill);
+            crate::style::chevron(ui, hit.shrink(3.0), true, if cr.hovered() { th.strong } else { th.weak });
+        }
+        if cr.on_hover_text("Replier les propriétés").clicked() {
+            *p.open = false;
+        }
+    }
 
     if raw_toggle && let Some(r) = p.raw {
         *r = !*r;

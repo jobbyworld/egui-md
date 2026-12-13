@@ -100,6 +100,8 @@ pub struct MarkdownEditor {
     mermaid_theme: Option<String>,
     /// sections repliées (rang global des titres, comme `TocItem::index`)
     folded: std::collections::BTreeSet<usize>,
+    /// admonitions repliables dont l'état a été changé d'un clic (rang parmi les admonitions)
+    callouts_flipped: std::collections::BTreeSet<usize>,
     floating_toc: bool,
     /// taille du texte normal (titres et code en sont des multiples) ; `None` : celle de l'`ui` de l'hôte
     text_size: Option<f32>,
@@ -178,6 +180,7 @@ impl MarkdownEditor {
             max_image_width: None,
             mermaid_theme: None,
             folded: Default::default(),
+            callouts_flipped: Default::default(),
             floating_toc: false,
             text_size: Some(crate::theme::TEXT_SIZE),
             toc: FloatingToc::default(),
@@ -400,12 +403,14 @@ impl MarkdownEditor {
         self.opts.source
     }
 
-    /// Largeur de la marge (numéros de titres, chevrons).
+    /// Largeur de la marge de gauche (numéros de titres).
     fn gutter(&self) -> f32 {
-        if self.opts.source {
-            return 0.0;
-        }
-        (if self.opts.heading_numbers { NUMBERS_W } else { 0.0 }) + if self.opts.fold_sections { CHEVRON_W } else { 0.0 }
+        if self.opts.source || !self.opts.heading_numbers { 0.0 } else { NUMBERS_W }
+    }
+
+    /// Largeur de la marge de droite (chevrons de repli des titres : à gauche, ils croiseraient le sommaire flottant).
+    fn right_gutter(&self) -> f32 {
+        if self.opts.source || !self.opts.fold_sections { 0.0 } else { CHEVRON_W }
     }
 
     /// Types, éditeurs et format des propriétés du frontmatter (voir [`PropertyHost`]).
@@ -521,7 +526,7 @@ impl MarkdownEditor {
     fn key(&self, f: &Frame) -> LayKey {
         let reveal = f.focused;
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        std::hash::Hash::hash(&(self.opts.folded.as_ref(), self.opts.fold_base, self.opts.margin_numbers, self.opts.fold_sections, self.opts.source), &mut h);
+        std::hash::Hash::hash(&(self.opts.folded.as_ref(), self.opts.callouts_flipped.as_ref(), self.opts.fold_base, self.opts.margin_numbers, self.opts.fold_sections, self.opts.source), &mut h);
         let opts = std::hash::Hasher::finish(&h);
         (self.doc.version, self.doc.sel, reveal, f.width.to_bits(), f.th.base.to_bits(), f.th.dark, self.opts.heading_numbers, opts)
     }
@@ -624,7 +629,7 @@ impl MarkdownEditor {
         let col_w = self.max_width.or(self.default_width).map_or(avail, |w| w.min(avail));
         let gutter = self.gutter();
         let col_x = (avail - col_w) * self.align;
-        let width = (col_w - gutter).max(80.0);
+        let width = (col_w - gutter - self.right_gutter()).max(80.0);
         let full_min = ui.cursor().min;
         let origin = full_min.to_vec2() + vec2(col_x + gutter, 0.0);
         let clip = ui.clip_rect();
@@ -1036,15 +1041,17 @@ impl MarkdownEditor {
     /// diagrammes : un appui là n'est pas pour le texte (le caret n'entre pas dans le bloc). Dans un rendu statique
     /// (aide d'une application, export PDF), le bouton ne paraît qu'au survol du bloc : un PDF n'a que le langage.
     #[allow(clippy::too_many_arguments)]
-    fn code_header(&mut self, ui: &mut Ui, painter: &egui::Painter, lay: &Layout, w: &md_core::live::syntax::Widget, lang: &str, rect: Rect, top: f32, th: &Theme) {
+    fn code_header(&mut self, ui: &mut Ui, painter: &egui::Painter, lay: &Layout, cb: &layout::CodeBlock, key: usize, rect: Rect, top: f32, th: &Theme) {
         let now = ui.input(|i| i.time);
-        let copied = self.copied.is_some_and(|(at, t)| at == w.range.start && now - t < 1.5);
+        let copied = self.copied.is_some_and(|(at, t)| at == key && now - t < 1.5);
         let side = (th.base * 1.4).round();
-        let r = Rect::from_min_size(pos2(rect.max.x - CODE_PAD_X + 6.0 - side, top), vec2(side, side));
+        let (x0, x1) = code_x(lay, cb.open, rect);
+        let r = Rect::from_min_size(pos2(x1 - CODE_PAD_X + 6.0 - side, top), vec2(side, side));
+        let lang = cb.lang.as_str();
         let shown = !self.exporting || copied || {
-            let last = &lay.views[w.lines.end.saturating_sub(1).max(w.lines.start)];
-            let first = &lay.views[w.lines.start];
-            let block = Rect::from_min_max(pos2(rect.min.x, rect.min.y + first.y), pos2(rect.max.x, rect.min.y + last.y + last.h));
+            let last = &lay.views[cb.body.end.max(cb.open + 1) - 1];
+            let first = &lay.views[cb.open];
+            let block = Rect::from_min_max(pos2(x0, rect.min.y + first.y), pos2(x1, rect.min.y + last.y + last.h));
             ui.ctx().pointer_hover_pos().is_some_and(|p| block.contains(p) && ui.clip_rect().contains(p))
         };
         if !lang.is_empty() {
@@ -1055,13 +1062,13 @@ impl MarkdownEditor {
             return;
         }
         self.ws.link_rects.push(r.intersect(ui.clip_rect()));
-        let resp = ui.interact(r, self.id_salt.with(("code_copy", w.range.start)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = ui.interact(r, self.id_salt.with(("code_copy", key)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         crate::a11y::label(ui.ctx(), resp.id, "Copier le code");
         let resp = resp.on_hover_text(if copied { "Copié" } else { "Copier le code" });
         if resp.clicked() {
-            let src = &lay.text[w.range.clone()];
-            ui.ctx().copy_text(widgets::fenced_body(src).to_string());
-            self.copied = Some((w.range.start, now));
+            // le corps sans les fences ni les préfixes `> ` d'une admonition
+            ui.ctx().copy_text(cb.text.clone());
+            self.copied = Some((key, now));
         }
         let color = if resp.hovered() { th.strong } else { th.weak };
         if resp.hovered() {
@@ -1105,7 +1112,8 @@ impl MarkdownEditor {
                 // un diagramme qui remplace sa source a son propre cadre ; en cours d'édition, le cadre entoure la
                 // source seule, pas l'aperçu dessous
                 if !matches!(va.role, Role::WidgetTop(_) | Role::Hidden) {
-                    let r = Rect::from_min_max(pos2(rect.min.x, origin.y + va.y), pos2(rect.max.x, origin.y + vz.y + vz.h - vz.extra));
+                    let (x0, x1) = code_x(lay, a, rect);
+                    let r = Rect::from_min_max(pos2(x0, origin.y + va.y), pos2(x1, origin.y + vz.y + vz.h - vz.extra));
                     painter.rect(r, 8.0, th.block_bg, Stroke::new(1.0, th.border), egui::StrokeKind::Inside);
                 }
             }
@@ -1249,11 +1257,36 @@ impl MarkdownEditor {
                         painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(0.12));
                         painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
                         callout = Some(c);
-                    }
-                    WidgetKind::Code { lang } if i == w.lines.start + 1 => {
-                        self.code_header(ui, &painter, lay, w, lang, rect, top, th);
+                        // admonition repliable : un chevron à droite du titre la (dé)plie ; dans le rendu statique (PDF),
+                        // seulement au survol du titre
+                        let cy = o.y + row0;
+                        let hit = Rect::from_center_size(pos2(rect.min.x + width - 12.0, cy), vec2(18.0, 18.0));
+                        let title = Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h));
+                        let shown = !self.exporting || ui.rect_contains_pointer(title);
+                        if let (true, true, Some(folded), Some(ord)) = (shown, i == w.lines.start, lay.callout_folded(k), lay.callout_ord(k)) {
+                            let r = ui.interact(hit, self.id_salt.with(("callout_fold", ord)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                            self.ws.link_rects.push(hit.intersect(ui.clip_rect()));
+                            crate::a11y::label(ui.ctx(), r.id, if folded { "Déplier" } else { "Replier" });
+                            crate::style::chevron(ui, hit.shrink(3.0), !folded, if r.hovered() { th.strong } else { c });
+                            if r.clicked() {
+                                if !self.callouts_flipped.remove(&ord) {
+                                    self.callouts_flipped.insert(ord);
+                                }
+                                self.opts.callouts_flipped = Rc::new(self.callouts_flipped.clone());
+                                dirty = true;
+                            }
+                        }
                     }
                     _ => {}
+                }
+            }
+            // bloc de code (aussi dans une admonition) : langage et bouton Copier en haut à droite
+            if let (false, &LineKind::Code { block, fence: false }) = (self.opts.source, &l.kind)
+                && !l.widget.is_some_and(|k| lay.st.widgets[k].kind == WidgetKind::Mermaid)
+            {
+                let cb = lay.code_block(block);
+                if cb.body.start == i {
+                    self.code_header(ui, &painter, lay, &cb, lay.st.code_blocks[block].start, rect, top, th);
                 }
             }
             // marge : numéro de section et chevron de repli des titres
@@ -1266,11 +1299,16 @@ impl MarkdownEditor {
                 if self.opts.fold_sections && !self.exporting
                     && let Some(gi) = lay.heading_index(i)
                 {
-                    let numbers = if self.opts.heading_numbers { NUMBERS_W } else { 0.0 };
-                    let hit = Rect::from_center_size(pos2(rect.min.x - numbers - CHEVRON_W / 2.0, cy), vec2(18.0, 18.0));
+                    let hit = Rect::from_center_size(pos2(rect.max.x + CHEVRON_W / 2.0, cy), vec2(18.0, 18.0));
                     let r = ui.interact(hit, egui::Id::new(("live_fold", self.id_salt, gi)), Sense::click());
                     let folded = self.folded.contains(&gi);
-                    crate::style::triangle(ui, hit.shrink(5.0), !folded, if r.hovered() { th.strong } else { th.weak });
+                    // à droite du titre : visible au survol de sa ligne, ou replié
+                    let line = Rect::from_min_max(pos2(full.min.x, top), pos2(full.max.x, top + v.h));
+                    let near = ui.rect_contains_pointer(line) || r.hovered();
+                    if folded || near {
+                        crate::style::chevron(ui, hit.shrink(3.0), !folded, if r.hovered() { th.strong } else { th.weak });
+                    }
+                    crate::a11y::label(ui.ctx(), r.id, if folded { "Déplier la section" } else { "Replier la section" });
                     if r.clicked() {
                         if folded {
                             self.folded.remove(&gi);
@@ -1663,4 +1701,11 @@ fn toc_outline(lay: &Layout, at: usize, o: md_core::live::syntax::TocOptions) ->
         .filter(|t| o.levels.is_none_or(|n| t.depth - base < n))
         .map(|t| TocItem { depth: t.depth - base, ..t })
         .collect()
+}
+
+/// Bords gauche et droit du cadre d'un bloc de code dont la fence ouvrante est la ligne `open` : dans une citation
+/// (admonition), le cadre commence après ses barres et s'arrête un peu avant le bord.
+fn code_x(lay: &Layout, open: usize, rect: Rect) -> (f32, f32) {
+    let q = lay.st.lines[open].cls.quote;
+    if q == 0 { (rect.min.x, rect.max.x) } else { (rect.min.x + q as f32 * QUOTE_W, rect.max.x - 10.0) }
 }

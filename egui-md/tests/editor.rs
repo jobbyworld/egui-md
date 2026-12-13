@@ -744,6 +744,24 @@ fn a_local_toc_lists_the_chapter_s_own_headings_up_to_its_levels() {
     assert_eq!(shown(doc("[TOC niveaux=1]")), [0, 0, 1, 0, 0, 0, 1]);
 }
 
+/// `[!type]-` est repliée et `[!type]+` ouverte par défaut ; le chevron à droite du titre change l'état.
+#[test]
+fn a_click_on_the_chevron_folds_and_unfolds_an_admonition() {
+    use egui_kittest::kittest::Queryable;
+    let md = "intro\n\n> [!tip]- Repliée\n> caché au départ\n\n> [!note]+ Ouverte\n> visible au départ\n\n> [!info] Fixe\n> sans chevron\n";
+    let mut h = harness2(MarkdownEditor::new(md));
+    h.run_steps(3);
+    let shown = |h: &mut Harness<'_, S>| (h.query_all_by_label("Déplier").count(), h.query_all_by_label("Replier").count());
+    // une repliée, une ouverte, la fixe sans chevron
+    assert_eq!(shown(&mut h), (1, 1));
+    h.get_by_label("Déplier").click();
+    h.run_steps(3);
+    assert_eq!(shown(&mut h), (0, 2));
+    h.get_all_by_label("Replier").last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(shown(&mut h), (1, 1));
+}
+
 #[test]
 fn click_past_the_end_of_a_line_does_not_follow_its_link() {
     let mut h = harness2(MarkdownEditor::new("- texte [[00-index|retour]]\n- suite\n"));

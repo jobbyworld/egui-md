@@ -53,6 +53,9 @@ pub struct Opts {
     /// sections repliées (rang global des titres) ; rang global du 1er titre du texte
     pub folded: Rc<std::collections::BTreeSet<usize>>,
     pub fold_base: usize,
+    /// admonitions repliables (`[!type]-` / `[!type]+`, par rang parmi les admonitions) dont l'état n'est plus celui
+    /// par défaut (`-` repliée, `+` ouverte)
+    pub callouts_flipped: Rc<std::collections::BTreeSet<usize>>,
     /// mode source : toute la syntaxe visible, police à chasse fixe, ni widgets ni gouttière
     pub source: bool,
 }
@@ -123,6 +126,10 @@ pub struct Layout {
     /// rang global du titre de chaque ligne ; titre replié qui cache la ligne
     head_idx: Vec<Option<usize>>,
     fold_by: Vec<Option<usize>>,
+    /// rang de chaque widget parmi les admonitions
+    callout_ord: Vec<Option<usize>>,
+    /// blocs de code déjà lus (le texte ne change pas pendant la vie d'une mise en page)
+    code_cache: RefCell<std::collections::HashMap<usize, Rc<CodeBlock>>>,
 }
 
 pub struct LayoutParams<'a> {
@@ -155,7 +162,21 @@ impl Layout {
             wrev: vec![],
             head_idx: vec![None; n],
             fold_by: vec![None; n],
+            callout_ord: vec![],
+            code_cache: Default::default(),
         };
+        let mut c = 0;
+        lay.callout_ord = lay
+            .st
+            .widgets
+            .iter()
+            .map(|w| {
+                matches!(w.kind, WidgetKind::Callout { .. }).then(|| {
+                    c += 1;
+                    c - 1
+                })
+            })
+            .collect();
         // rangs des titres et sections repliées
         let mut ord = lay.opts.fold_base;
         let mut fold: Option<(u8, usize)> = None;
@@ -210,6 +231,18 @@ impl Layout {
         self.head_idx[i]
     }
 
+    /// Admonition `k` repliable : repliée ou non (`None` : pas repliable).
+    pub fn callout_folded(&self, k: usize) -> Option<bool> {
+        let WidgetKind::Callout { fold: Some(f), .. } = self.st.widgets[k].kind else { return None };
+        let flipped = self.callout_ord[k].is_some_and(|o| self.opts.callouts_flipped.contains(&o));
+        Some((f == '-') != flipped)
+    }
+
+    /// Rang de l'admonition `k` parmi les admonitions du texte.
+    pub fn callout_ord(&self, k: usize) -> Option<usize> {
+        self.callout_ord[k]
+    }
+
     /// Titre replié qui cache la ligne `i`.
     pub fn fold_owner(&self, i: usize) -> Option<usize> {
         self.fold_by[i]
@@ -236,10 +269,7 @@ impl Layout {
                 return Role::Preview(k);
             }
         }
-        if let WidgetKind::Callout { fold: Some('-'), .. } = w.kind
-            && !rev
-            && i > w.lines.start
-        {
+        if self.callout_folded(k) == Some(true) && !rev && i > w.lines.start {
             return Role::Hidden;
         }
         Role::Normal
@@ -255,7 +285,8 @@ impl Layout {
             x += li.indent as f32 * th.base * 0.45 + LIST_W;
         }
         if l.is_code() {
-            x = CODE_PAD_X;
+            // dans une citation (admonition), le bloc est décalé comme son texte
+            x = l.cls.quote as f32 * QUOTE_W + CODE_PAD_X;
         }
         let mut pad_top = match l.kind {
             LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
@@ -566,7 +597,7 @@ impl Layout {
             callout = Some((color, (title.is_empty() && !revealed).then_some(default)));
         }
         // couleurs de la coloration syntaxique d'une ligne de code
-        let colors = self.code_colors(i);
+        let colors = self.code_colors(i, content);
         match &l.kind {
             LineKind::Code { fence: true, .. } | LineKind::Rule => set(content, l.end, hide),
             LineKind::Heading(_) => set(content, l.start + l.cls.heading.map_or(0, |h| h.1), hide),
@@ -692,34 +723,69 @@ impl Layout {
         Built { galley, segs, links }
     }
 
-    /// Couleur de chaque octet d'une ligne de code (coloration du bloc entier, découpée par ligne).
-    fn code_colors(&self, i: usize) -> Option<Vec<Color32>> {
+    /// Le bloc de code `block` : lignes de la fence ouvrante et du corps, langage, et texte du corps sans les préfixes
+    /// de citation (un bloc dans une admonition) avec la position du contenu de chaque ligne dans ce texte.
+    pub fn code_block(&self, block: usize) -> Rc<CodeBlock> {
+        if let Some(cb) = self.code_cache.borrow().get(&block) {
+            return cb.clone();
+        }
+        let b = &self.st.code_blocks[block];
+        let (a, z) = (self.line_of(b.start), self.line_of(b.end.saturating_sub(1)).max(self.line_of(b.start)));
+        let closed = z > a && matches!(self.st.lines[z].kind, LineKind::Code { fence: true, .. });
+        let body = a + 1..if closed { z } else { z + 1 };
+        let first = &self.st.lines[a];
+        let lang = md_core::live::syntax::fence_lang(&self.text[first.content()..first.end]);
+        let mut text = String::new();
+        let mut offsets = Vec::with_capacity(body.len());
+        for j in body.clone() {
+            let l = &self.st.lines[j];
+            if j > body.start {
+                text.push('\n');
+            }
+            offsets.push(text.len());
+            text.push_str(&self.text[l.content()..l.end]);
+        }
+        let cb = Rc::new(CodeBlock { open: a, body, lang, text, offsets });
+        self.code_cache.borrow_mut().insert(block, cb.clone());
+        cb
+    }
+
+    /// Couleur de chaque octet d'une ligne de code à partir de `content` (coloration du bloc entier, découpée par ligne).
+    fn code_colors(&self, i: usize, content: usize) -> Option<Vec<Color32>> {
         let l = &self.st.lines[i];
-        if !matches!(l.kind, LineKind::Code { fence: false, .. }) {
-            return None;
-        }
+        let LineKind::Code { block, fence: false } = l.kind else { return None };
         let hl = self.opts.hl.as_ref()?;
-        let k = l.widget?;
-        let w = &self.st.widgets[k];
-        let WidgetKind::Code { lang } = &w.kind else { return None };
-        let (first, last) = (&self.st.lines[w.lines.start], &self.st.lines[w.lines.end - 1]);
-        let bs = first.end + 1;
-        let closed = w.lines.len() > 1 && matches!(last.kind, LineKind::Code { fence: true, .. });
-        let be = if closed { last.start.saturating_sub(1) } else { last.end }.max(bs);
-        if l.start < bs {
+        // un diagramme Mermaid en cours d'édition garde sa coloration (aucune)
+        if l.widget.is_some_and(|k| self.st.widgets[k].kind == WidgetKind::Mermaid) {
             return None;
         }
-        let job = hl.job(&self.text[bs..be], lang, &self.th, f32::INFINITY);
-        let (off, n) = (l.start - bs, l.end - l.start);
+        let cb = self.code_block(block);
+        let off = *cb.offsets.get(i.checked_sub(cb.body.start)?)?;
+        let job = hl.job(&cb.text, &cb.lang, &self.th, f32::INFINITY);
+        let n = l.end - content;
         let mut col = vec![self.th.text; n];
+        // octet `x` de la ligne (après le préfixe de citation) ↔ `off + x - l.content()` dans le texte du bloc
         for sec in &job.sections {
             let r = &sec.byte_range;
-            for b in r.start.0.max(off)..r.end.0.min(off + n) {
-                col[b - off] = sec.format.color;
+            let (a, z) = (r.start.0.max(off), r.end.0.min(off + l.end - l.content()));
+            for x in a..z.max(a) {
+                col[x - off + l.content() - content] = sec.format.color;
             }
         }
         Some(col)
     }
+}
+
+/// Un bloc de code vu par l'affichage (voir [`Layout::code_block`]).
+pub struct CodeBlock {
+    /// ligne de la fence ouvrante
+    pub open: usize,
+    /// lignes du corps (sans les fences)
+    pub body: std::ops::Range<usize>,
+    pub lang: String,
+    /// corps sans les préfixes `> ` ; position du contenu de chaque ligne du corps
+    pub text: String,
+    pub offsets: Vec<usize>,
 }
 
 /// Hachage rapide (type FxHash) pour les clés du cache des hauteurs.

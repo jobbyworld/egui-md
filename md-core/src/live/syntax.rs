@@ -42,6 +42,29 @@ pub struct LineCls {
     pub content: usize,
 }
 
+/// Préfixe de citation `> ` d'une ligne, sur `max` niveaux au plus : (profondeur, fin relative du préfixe).
+pub fn quote_prefix(line: &str, max: usize) -> (usize, usize) {
+    let b = line.as_bytes();
+    let (mut depth, mut i) = (0, 0);
+    while depth < max {
+        let mut j = i;
+        while j < b.len() && j - i < 3 && b[j] == b' ' {
+            j += 1;
+        }
+        if j < b.len() && b[j] == b'>' {
+            j += 1;
+            if j < b.len() && b[j] == b' ' {
+                j += 1;
+            }
+            i = j;
+            depth += 1;
+        } else {
+            break;
+        }
+    }
+    (depth, i)
+}
+
 pub fn classify(line: &str) -> LineCls {
     let b = line.as_bytes();
     let mut c = LineCls::default();
@@ -115,6 +138,11 @@ pub fn fence(line: &str) -> Option<(char, usize)> {
     }
     let n = t.chars().take_while(|&c| c == ch).count();
     (n >= 3).then_some((ch, n))
+}
+
+/// Langage d'une ligne de fence ouvrante (sans son préfixe de citation) : ```` ```rust ```` → `rust`.
+pub fn fence_lang(line: &str) -> String {
+    line.trim_start().trim_start_matches(['`', '~']).trim().split_whitespace().next().unwrap_or("").to_string()
 }
 
 /// Numéro affiché de chaque ligne de liste ordonnée (règle CommonMark : seul le 1er numéro compte,
@@ -236,7 +264,7 @@ impl LineInfo {
     }
     /// La ligne a un préfixe de gouttière (liste, tâche, citation) dans lequel le caret n'entre pas.
     pub fn has_gutter(&self) -> bool {
-        self.cls.content > 0 && !self.is_code()
+        self.cls.content > 0
     }
 }
 
@@ -304,7 +332,8 @@ impl Structure {
         let mut nb = Numberer::default();
         let mut open_h: Vec<u8> = start.open.clone();
         let mut counters = start.counters;
-        let mut open: Option<(char, usize)> = None;
+        // fence ouverte : caractère, longueur, profondeur de citation (un bloc de code peut être dans une citation)
+        let mut open: Option<(char, usize, usize)> = None;
         let mut start = 0;
         let mut para_start: Option<usize> = None;
         // frontmatter : de la 1re ligne `---` à la ligne `---` / `...` qui le ferme
@@ -320,20 +349,36 @@ impl Structure {
                 start = end + 1;
                 continue;
             }
-            match (open, fence(line)) {
-                (None, Some(f)) => {
-                    open = Some(f);
-                    nb.fence(line);
+            // une ligne qui perd le préfixe de citation de son bloc de code le ferme
+            if let Some((_, _, d)) = open
+                && quote_prefix(line, d).0 < d
+            {
+                open = None;
+                let b = st.code_blocks.len() - 1;
+                st.code_blocks[b].end = start.saturating_sub(1);
+            }
+            let (qd, qe) = quote_prefix(line, open.map_or(usize::MAX, |o| o.2));
+            let code_cls = LineCls { quote: qd, quote_end: qe, content: qe, ..Default::default() };
+            let body = &line[qe..];
+            match (open, fence(body)) {
+                (None, Some((ch, n))) => {
+                    open = Some((ch, n, qd));
+                    nb.fence(body);
                     st.code_blocks.push(start..text.len());
                     kind = LineKind::Code { block: st.code_blocks.len() - 1, fence: true };
+                    cls = code_cls;
                 }
-                (Some((ch, n)), Some((c2, n2))) if c2 == ch && n2 >= n && line.trim().chars().all(|c| c == ch) => {
+                (Some((ch, n, _)), Some((c2, n2))) if c2 == ch && n2 >= n && body.trim().chars().all(|c| c == ch) => {
                     let b = st.code_blocks.len() - 1;
                     st.code_blocks[b].end = end;
                     open = None;
                     kind = LineKind::Code { block: b, fence: true };
+                    cls = code_cls;
                 }
-                (Some(_), _) => kind = LineKind::Code { block: st.code_blocks.len() - 1, fence: false },
+                (Some(_), _) => {
+                    kind = LineKind::Code { block: st.code_blocks.len() - 1, fence: false };
+                    cls = code_cls;
+                }
                 (None, None) => {
                     cls = classify(line);
                     kind = if cls.rule {
@@ -468,7 +513,7 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
                         break;
                     }
                 }
-                let lang = lt.trim_start().trim_start_matches(['`', '~']).trim().split_whitespace().next().unwrap_or("").to_string();
+                let lang = fence_lang(&lt[l.cls.quote_end..]);
                 let kind = if lang.eq_ignore_ascii_case("mermaid") { WidgetKind::Mermaid } else { WidgetKind::Code { lang } };
                 out.push(Widget { lines: i..j, range: span(i, j), kind });
                 i = j;
@@ -493,7 +538,7 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
             LineKind::Text if l.cls.quote > 0 && l.cls.list.is_none() => {
                 if let Some((ty, fold, title)) = parse_callout(&lt[l.cls.quote_end..]) {
                     let mut j = i + 1;
-                    while j < lines.len() && lines[j].cls.quote > 0 && !lines[j].is_code() {
+                    while j < lines.len() && lines[j].cls.quote > 0 {
                         j += 1;
                     }
                     out.push(Widget { lines: i..j, range: span(i, j), kind: WidgetKind::Callout { ty, fold, title } });
@@ -779,6 +824,28 @@ impl InlineCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_code_block_in_a_callout_is_code_and_stays_in_the_callout() {
+        let t = "> [!example]\n> avant :\n> ```python\n> print(1)\n> ```\n> après\n\nfin\n";
+        let st = Structure::new(t);
+        let kinds: Vec<_> = st.lines.iter().map(|l| l.kind.clone()).collect();
+        assert!(matches!(kinds[2], LineKind::Code { fence: true, .. }));
+        assert!(matches!(kinds[3], LineKind::Code { fence: false, .. }));
+        assert!(matches!(kinds[4], LineKind::Code { fence: true, .. }));
+        assert_eq!(kinds[5], LineKind::Text);
+        // le préfixe `> ` est une gouttière : le contenu de la ligne de code commence après
+        assert_eq!(&t[st.lines[3].content()..st.lines[3].end], "print(1)");
+        assert_eq!((st.lines[3].cls.quote, st.lines[3].cls.quote_end), (1, 2));
+        // l'admonition va jusqu'à « après »
+        let w = st.widgets.iter().find(|w| matches!(w.kind, WidgetKind::Callout { .. })).unwrap();
+        assert_eq!(w.lines, 0..6);
+        // un bloc de code d'une citation se ferme quand la citation s'arrête
+        let st = Structure::new("> ```\n> a\nb\n");
+        assert!(st.lines[1].is_code());
+        assert_eq!(st.lines[2].kind, LineKind::Text);
+        assert_eq!(st.code_blocks[0], 0..9);
+    }
 
     #[test]
     fn toc_markers_and_their_options() {

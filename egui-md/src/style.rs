@@ -3,24 +3,16 @@
 use egui::{Color32, Shape, Stroke, Ui, Vec2};
 
 
-pub(crate) fn triangle(ui: &Ui, rect: egui::Rect, open: bool, color: Color32) {
+/// Chevron de repli : `⌄` ouvert, `›` replié (deux traits, comme Claude).
+pub(crate) fn chevron(ui: &Ui, rect: egui::Rect, open: bool, color: Color32) {
     let c = rect.center();
-    let r = rect.width() * 0.32;
+    let r = rect.width().min(rect.height()) * 0.28;
     let pts = if open {
-        vec![
-            c + Vec2::new(-r, -r * 0.6),
-            c + Vec2::new(r, -r * 0.6),
-            c + Vec2::new(0.0, r * 0.8),
-        ]
+        vec![c + Vec2::new(-r, -r * 0.5), c + Vec2::new(0.0, r * 0.5), c + Vec2::new(r, -r * 0.5)]
     } else {
-        vec![
-            c + Vec2::new(-r * 0.6, -r),
-            c + Vec2::new(-r * 0.6, r),
-            c + Vec2::new(r * 0.8, 0.0),
-        ]
+        vec![c + Vec2::new(-r * 0.5, -r), c + Vec2::new(r * 0.5, 0.0), c + Vec2::new(-r * 0.5, r)]
     };
-    ui.painter()
-        .add(Shape::convex_polygon(pts, color, Stroke::NONE));
+    ui.painter().add(Shape::line(pts, Stroke::new(1.6, color)));
 }
 
 pub fn callout_style(ty: &str) -> (Color32, &'static str) {

@@ -29,10 +29,10 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 | | |
 |---|---|
 | Texte | gras, italique, barré, `code`, `==surligné==`, liens, liens wiki `[[cible#section\|alias]]` : syntaxe visible seulement sous le caret |
-| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`), sommaire flottant (`set_floating_toc`, jusqu'au niveau 3), taille du texte (`set_text_size`, 15 par défaut ; titres et code en sont des multiples) ; table des matières `[TOC]` dans le texte, avec ses options `niveaux=N` (N niveaux) et `local` (les sous-titres de la section du bloc, pour un sommaire de chapitre) : `[TOC local niveaux=2]` |
+| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`, chevron à droite du titre), sommaire flottant (`set_floating_toc`, jusqu'au niveau 3), taille du texte (`set_text_size`, 15 par défaut ; titres et code en sont des multiples) ; table des matières `[TOC]` dans le texte, avec ses options `niveaux=N` (N niveaux) et `local` (les sous-titres de la section du bloc, pour un sommaire de chapitre) : `[TOC local niveaux=2]` |
 | Listes | puces, numéros recalculés (règle CommonMark, la source n'est pas réécrite), cases à cocher cliquables ; Entrée continue la liste, Tab / Maj+Tab indentent |
-| Code | coloration (syntect, Gherkin intégré), langage affiché, fences visibles seulement dans le bloc |
-| Callouts | `> [!type]± titre` teintés, titre par défaut, repliés (`-`) tant que le caret n'y est pas |
+| Code | coloration (syntect ; Gherkin, anglais et français, et PowerShell intégrés), cadre, langage et bouton Copier, fences visibles seulement dans le bloc |
+| Callouts | `> [!type]± titre` teintés, titre par défaut ; `-` repliée et `+` ouverte par défaut, un chevron à droite du titre les (dé)plie ; blocs de code dedans (`> ```lang`), colorés et encadrés |
 | Tables | grille ; clic dans une cellule pour l'éditer, Tab / Entrée, clic droit : lignes, colonnes, alignement |
 | Images, Mermaid | `![alt\|400](src)` seule sur sa ligne, ```` ```mermaid ```` (rendu en arrière-plan) ; caret dedans : source + aperçu dessous ; `click A href "#Titre"` / `click A "[[Note#Titre]]"` : un clic sur le nœud rend `link_clicked` / `wikilink_clicked` ; de même les `<a href>` d’une image SVG du disque |
 | Inclusions | `![[note#section]]` (titres décalés et numérotés à la suite), images, formats de l'hôte (`EmbedHost`) |
