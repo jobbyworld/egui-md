@@ -2,6 +2,7 @@
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use egui_md::MarkdownEditor;
 
 fn harness(md: &str) -> Harness<'static, MarkdownEditor> {
@@ -919,4 +920,43 @@ fn the_static_render_gives_the_links_of_a_svg_of_bytes() {
     assert_eq!(urls, ["help:gauche", "help:droite#chapitre"]);
     let (a, b) = (h.state().links[0].rect, h.state().links[1].rect);
     assert!(a.max.x <= b.min.x && a.width() > 10.0 && a.height() > 10.0, "{a:?} {b:?}");
+}
+
+/// Un bloc de code survolé montre un bouton Copier (à la place du langage) : il copie le contenu sans les fences, sans
+/// placer le caret dans le bloc
+#[test]
+fn the_copy_button_of_a_code_block_copies_its_content() {
+    let md = "Avant.\n\n```rust\nfn main() {\n    println!(\"oui\");\n}\n```\n\nAprès.\n";
+    let mut h = harness(md);
+    let sel = h.state().doc.sel;
+    assert!(h.query_by_label("Copier le code").is_none(), "no button while the pointer is away");
+    // la souris passe sur le bloc
+    let mut button = None;
+    for y in (0..300).step_by(6) {
+        h.event(Event::PointerMoved(Pos2::new(200.0, y as f32)));
+        h.step();
+        if let Some(n) = h.query_by_label("Copier le code") {
+            button = Some(n.rect().center());
+            break;
+        }
+    }
+    let at = button.expect("the button shows over the block");
+    let at = Pos2::new(at.x as f32, at.y as f32);
+    h.event(Event::PointerMoved(at));
+    h.step();
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    let copied: Vec<String> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None })
+        .collect();
+    assert_eq!(copied, ["fn main() {\n    println!(\"oui\");\n}"]);
+    h.step();
+    assert_eq!(h.state().text(), md, "nothing typed");
+    assert_eq!(h.state().doc.sel, sel, "the caret does not go into the block");
 }

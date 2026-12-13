@@ -73,6 +73,8 @@ pub struct MarkdownEditor {
     vars: std::collections::HashMap<String, String>,
     /// rendu statique en cours (export) : widgets rendus de façon synchrone
     exporting: bool,
+    /// le bloc de code copié par son bouton (début du bloc dans le texte) et quand : le bouton montre une coche un instant
+    copied: Option<(usize, f64)>,
     /// table en cours d'édition cellule par cellule, et son rectangle (écran) à la dernière frame
     table_edit: Option<TableEdit>,
     table_rect: Option<Rect>,
@@ -155,6 +157,7 @@ impl MarkdownEditor {
             resolver: None,
             vars: Default::default(),
             exporting: false,
+            copied: None,
             table_edit: None,
             table_rect: None,
             pending_link: None,
@@ -1003,6 +1006,53 @@ impl MarkdownEditor {
 
     /// Dessine les lignes ; renvoie vrai si un widget a pris une autre hauteur que celle prévue.
     #[allow(clippy::too_many_arguments)]
+    /// Le bouton Copier d'un bloc de code, en haut à droite, dessiné quand la souris est sur le bloc : il copie le
+    /// contenu sans les fences, puis montre une coche. Sa zone s'ajoute à celles des liens des diagrammes : un appui là
+    /// n'est pas pour le texte (le caret n'entre pas dans le bloc). Rend vrai s'il est dessiné.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_button(&mut self, ui: &mut Ui, painter: &egui::Painter, lay: &Layout, w: &md_core::live::syntax::Widget, rect: Rect, top: f32, th: &Theme) -> bool {
+        let last = &lay.views[w.lines.end.saturating_sub(1).max(w.lines.start)];
+        let first = &lay.views[w.lines.start];
+        let block = Rect::from_min_max(pos2(rect.min.x, rect.min.y + first.y), pos2(rect.max.x, rect.min.y + last.y + last.h));
+        let now = ui.input(|i| i.time);
+        let copied = self.copied.is_some_and(|(at, t)| at == w.range.start && now - t < 1.5);
+        let hover = ui.ctx().pointer_hover_pos().is_some_and(|p| block.contains(p) && ui.clip_rect().contains(p));
+        if !hover && !copied {
+            return false;
+        }
+        let side = (th.base * 1.4).round();
+        let r = Rect::from_min_size(pos2(rect.max.x - 4.0 - side, top + 2.0), vec2(side, side));
+        self.ws.link_rects.push(r.intersect(ui.clip_rect()));
+        let resp = ui.interact(r, self.id_salt.with(("code_copy", w.range.start)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        crate::a11y::label(ui.ctx(), resp.id, "Copier le code");
+        let resp = resp.on_hover_text(if copied { "Copié" } else { "Copier le code" });
+        if resp.clicked() {
+            let src = &lay.text[w.range.clone()];
+            ui.ctx().copy_text(widgets::fenced_body(src).to_string());
+            self.copied = Some((w.range.start, now));
+        }
+        let color = if resp.hovered() { th.strong } else { th.weak };
+        if resp.hovered() {
+            painter.rect_filled(r, 4.0, th.weak.gamma_multiply(0.15));
+        }
+        let s = Stroke::new(1.3, color);
+        let g = r.shrink(side * 0.24);
+        if self.copied.is_some_and(|(at, t)| at == w.range.start && now - t < 1.5) {
+            // une coche
+            painter.line(vec![g.lerp_inside(vec2(0.1, 0.55)), g.lerp_inside(vec2(0.4, 0.85)), g.lerp_inside(vec2(0.95, 0.2))], s);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        } else {
+            // deux feuilles l'une sur l'autre
+            let d = g.width() * 0.28;
+            let back = Rect::from_min_max(g.min, g.max - vec2(d, d));
+            let front = Rect::from_min_max(g.min + vec2(d, d), g.max);
+            painter.rect_stroke(back, 2.0, s, egui::StrokeKind::Middle);
+            painter.rect_filled(front, 2.0, th.code_bg);
+            painter.rect_stroke(front, 2.0, s, egui::StrokeKind::Middle);
+        }
+        true
+    }
+
     fn paint(&mut self, ui: &mut Ui, lay: &Layout, rect: Rect, full: Rect, th: &Theme, lines: std::ops::RangeInclusive<usize>, focused: bool, moved: bool) -> bool {
         let painter = ui.painter_at(full.expand(2.0));
         let origin = rect.min.to_vec2();
@@ -1155,8 +1205,11 @@ impl MarkdownEditor {
                         painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
                         callout = Some(c);
                     }
-                    WidgetKind::Code { lang } if i == w.lines.start + 1 && !lang.is_empty() => {
-                        painter.text(pos2(rect.max.x - 6.0, top + 2.0), Align2::RIGHT_TOP, lang, FontId::proportional(th.base * 0.75), th.weak);
+                    WidgetKind::Code { lang } if i == w.lines.start + 1 => {
+                        // au survol du bloc, le bouton Copier prend la place du langage
+                        if !self.copy_button(ui, &painter, lay, w, rect, top, th) && !lang.is_empty() {
+                            painter.text(pos2(rect.max.x - 6.0, top + 2.0), Align2::RIGHT_TOP, lang, FontId::proportional(th.base * 0.75), th.weak);
+                        }
                     }
                     _ => {}
                 }

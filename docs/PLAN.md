@@ -76,3 +76,4 @@ Reste : le crate séparé `/Volumes/ImacData/Github/egui-extension/egui-md-pdf` 
 ## Idées pour plus tard
 
 - **TOC éditable** : renommer un titre directement dans la table des matières (le texte du titre est modifié dans le document), éventuellement réorganiser/promouvoir/rétrograder les sections par glisser-déposer.
+- **Copier un bloc de code** (LIVRÉ 2026-12-13, `copy_button` de `live/mod.rs`) : un bouton (icône) en haut à droite d’un bloc ```` ``` ````, visible au survol, qui copie son contenu sans les fences ni la ligne de langage (`ctx.copy_text`), avec un retour bref (l’icône devient une coche). Dans l’éditeur (mode rendu) et dans `show_static` (l’aide d’une application, une note en lecture). Le clic ne doit pas mettre le curseur dans le bloc (comme les liens des diagrammes : une zone exclue de l’appui du texte). Demandé pour finder-rs (2026-12-13), pour les commandes du guide `docs/finder-mcp-test.md`.

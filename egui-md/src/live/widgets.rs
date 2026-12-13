@@ -195,7 +195,7 @@ fn svg_loaded_links(ui: &Ui, ws: &mut WidgetState, uri: &str) -> Option<(u64, Ar
 }
 
 /// Corps d'un bloc ```` ```mermaid ```` (sans les fences).
-fn fenced_body(src: &str) -> &str {
+pub(crate) fn fenced_body(src: &str) -> &str {
     let after = src.split_once('\n').map_or("", |x| x.1);
     match after.rfind('\n') {
         Some(i) if after[i + 1..].trim_start().starts_with(['`', '~']) => &after[..i],
