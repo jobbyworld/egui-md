@@ -101,6 +101,8 @@ pub struct MarkdownEditor {
     /// sections repliées (rang global des titres, comme `TocItem::index`)
     folded: std::collections::BTreeSet<usize>,
     floating_toc: bool,
+    /// taille du texte normal (titres et code en sont des multiples) ; `None` : celle de l'`ui` de l'hôte
+    text_size: Option<f32>,
     toc: FloatingToc,
     toc_items: Vec<TocItem>,
     /// titre (rang global) vers lequel défiler à la prochaine frame
@@ -177,6 +179,7 @@ impl MarkdownEditor {
             mermaid_theme: None,
             folded: Default::default(),
             floating_toc: false,
+            text_size: Some(crate::theme::TEXT_SIZE),
             toc: FloatingToc::default(),
             toc_items: vec![],
             scroll_to: None,
@@ -351,6 +354,12 @@ impl MarkdownEditor {
             self.opts.folded = Rc::new(f);
         }
         self.opts.fold_base = self.numbering_start.count;
+    }
+
+    /// Taille du texte normal (15 par défaut, comme Claude) ; titres et code en sont des multiples. `None` : la taille
+    /// du texte de l'`ui` de l'hôte.
+    pub fn set_text_size(&mut self, size: Option<f32>) {
+        self.text_size = size;
     }
 
     /// Sommaire flottant (pastille en haut à droite de la zone de défilement de `show`).
@@ -594,7 +603,7 @@ impl MarkdownEditor {
 
     /// L'éditeur dans le flux de l'`ui` (la zone de défilement est celle de l'hôte).
     pub fn show_flow(&mut self, ui: &mut Ui) -> Output {
-        with_text_size(ui, |ui| self.show_flow_inner(ui))
+        with_text_size(ui, self.text_size, |ui| self.show_flow_inner(ui))
     }
 
     fn show_flow_inner(&mut self, ui: &mut Ui) -> Output {
@@ -843,7 +852,7 @@ impl MarkdownEditor {
     /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
     /// de l'`ui` : point d'entrée de l'export PDF. Renvoie la position des titres et des liens.
     pub fn show_static(&mut self, ui: &mut Ui) -> StaticLayout {
-        with_text_size(ui, |ui| self.show_static_inner(ui))
+        with_text_size(ui, self.text_size, |ui| self.show_static_inner(ui))
     }
 
     fn show_static_inner(&mut self, ui: &mut Ui) -> StaticLayout {
@@ -1608,12 +1617,15 @@ fn paint_range(p: &egui::Painter, lay: &Layout, i: usize, a: usize, b: usize, pa
     }
 }
 
-/// Donne au texte de l'éditeur la taille [`crate::theme::TEXT_SIZE`] (comme Claude), puis rend à l'`ui` son style.
-fn with_text_size<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+/// Donne au texte de l'éditeur la taille `size` (rien si `None`), puis rend à l'`ui` son style.
+fn with_text_size<R>(ui: &mut Ui, size: Option<f32>, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let Some(size) = size else {
+        return f(ui);
+    };
     let saved = ui.style().clone();
     for s in [egui::TextStyle::Body, egui::TextStyle::Button, egui::TextStyle::Monospace] {
         if let Some(font) = ui.style_mut().text_styles.get_mut(&s) {
-            font.size = crate::theme::TEXT_SIZE;
+            font.size = size;
         }
     }
     let r = f(ui);
