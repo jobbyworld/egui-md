@@ -714,7 +714,7 @@ fn links_in_paragraph_and_list_follow_after_table_edit() {
 fn toc_markers_render_the_outline_and_a_click_jumps() {
     let md = "# Un\n\n[TOC]\n\n[[_TOC_]]\n\n[[toc]]\n\n<!-- toc -->\n\ntexte\n\n## Deux\n\nfin\n";
     let st = md_core::live::syntax::Structure::new(md);
-    let tocs = st.widgets.iter().filter(|w| w.kind == md_core::live::syntax::WidgetKind::Toc).count();
+    let tocs = st.widgets.iter().filter(|w| matches!(w.kind, md_core::live::syntax::WidgetKind::Toc(_))).count();
     assert_eq!(tocs, 4);
     let mut h = harness2(MarkdownEditor::new(md));
     h.run_steps(3);
@@ -722,6 +722,26 @@ fn toc_markers_render_the_outline_and_a_click_jumps() {
     use egui_kittest::kittest::Queryable;
     let n = h.query_all_by_label("Deux").count();
     assert!(n >= 4, "{n}");
+}
+
+/// `[TOC local niveaux=1]` dans un chapitre : seulement les sous-titres directs de ce chapitre.
+#[test]
+fn a_local_toc_lists_the_chapter_s_own_headings_up_to_its_levels() {
+    use egui_kittest::kittest::Queryable;
+    let doc = |toc: &str| format!("# Un\n\n## Alpha\n\n### Alpha1\n\n# Deux\n\n{toc}\n\n## Beta\n\n### Beta1\n\n## Gamma\n\n# Trois\n");
+    let count = |md: String| {
+        let mut h = harness2(MarkdownEditor::new(&md));
+        h.run_steps(3);
+        ["Alpha", "Alpha1", "Deux", "Beta", "Beta1", "Gamma", "Trois"].map(|l| h.query_all_by_label(l).count())
+    };
+    let without = count(doc("texte"));
+    let shown = |md: String| count(md).iter().zip(without).map(|(a, b)| a - b).collect::<Vec<_>>();
+    // le chapitre « Deux », un niveau
+    assert_eq!(shown(doc("[TOC local niveaux=1]")), [0, 0, 0, 1, 0, 1, 0]);
+    // le chapitre entier
+    assert_eq!(shown(doc("[TOC local]")), [0, 0, 0, 1, 1, 1, 0]);
+    // tout le document, un niveau
+    assert_eq!(shown(doc("[TOC niveaux=1]")), [0, 0, 1, 0, 0, 0, 1]);
 }
 
 #[test]
@@ -813,7 +833,11 @@ fn hands(h: &mut Harness<'_, S>) -> Vec<Pos2> {
                 let pos = Pos2::new(x as f32, y as f32);
                 h.event(Event::PointerMoved(pos));
                 h.step();
-                if h.output().platform_output.cursor_icon == egui::CursorIcon::PointingHand {
+                // the hand over a linked node, not over the diagram's own buttons (zoom, source)
+                let on_button = ["Agrandir le diagramme", "Voir la source"]
+                    .iter()
+                    .any(|l| h.query_by_label(l).is_some_and(|n| n.rect().contains(pos)));
+                if h.output().platform_output.cursor_icon == egui::CursorIcon::PointingHand && !on_button {
                     found.push(pos);
                 }
             }
@@ -922,14 +946,13 @@ fn the_static_render_gives_the_links_of_a_svg_of_bytes() {
     assert!(a.max.x <= b.min.x && a.width() > 10.0 && a.height() > 10.0, "{a:?} {b:?}");
 }
 
-/// Un bloc de code survolé montre un bouton Copier (à la place du langage) : il copie le contenu sans les fences, sans
+/// Un bloc de code montre son langage et un bouton Copier en haut à droite : il copie le contenu sans les fences, sans
 /// placer le caret dans le bloc
 #[test]
 fn the_copy_button_of_a_code_block_copies_its_content() {
     let md = "Avant.\n\n```rust\nfn main() {\n    println!(\"oui\");\n}\n```\n\nAprès.\n";
     let mut h = harness(md);
     let sel = h.state().doc.sel;
-    assert!(h.query_by_label("Copier le code").is_none(), "no button while the pointer is away");
     // la souris passe sur le bloc
     let mut button = None;
     for y in (0..300).step_by(6) {

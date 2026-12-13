@@ -93,7 +93,7 @@ pub fn parse(src: &str) -> Option<Table> {
     if lines.len() < 2 {
         return None;
     }
-    let header = split_row(lines[1 - 1]);
+    let header = split_row(lines[0]);
     let align: Vec<Align> = split_row(lines[1])
         .iter()
         .map(|c| parse_align(c))

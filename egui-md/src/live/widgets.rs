@@ -37,6 +37,10 @@ pub struct WidgetState {
     pub link_rects: Vec<egui::Rect>,
     /// les liens des diagrammes dessinés par un rendu statique, avec leur zone à l'écran (`StaticLayout::links`)
     pub static_links: Vec<crate::StaticLink>,
+    /// « Voir la source » cliqué sur un diagramme à cette frame : le caret entre dans le bloc
+    pub edit_source: bool,
+    /// le diagramme agrandi (clé de son rendu)
+    zoomed: Option<u64>,
 }
 
 /// Contexte fourni par l'éditeur.
@@ -77,7 +81,7 @@ pub fn estimate(kind: &WidgetKind, src: &str, th: &Theme) -> f32 {
         WidgetKind::Image { width: Some(w), .. } => w * 0.6,
         WidgetKind::Table => src.lines().count().saturating_sub(1) as f32 * th.base * 1.7 + 8.0,
         WidgetKind::Embed { .. } => 120.0,
-        WidgetKind::Toc => 60.0,
+        WidgetKind::Toc(_) => 60.0,
         WidgetKind::Frontmatter => 40.0 + src.lines().count() as f32 * th.base * 1.8,
         _ => 200.0,
     }
@@ -85,7 +89,7 @@ pub fn estimate(kind: &WidgetKind, src: &str, th: &Theme) -> f32 {
 
 /// Le widget remplace-t-il ses lignes (sinon : les lignes restent, stylées) ?
 pub fn replaces(kind: &WidgetKind) -> bool {
-    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. } | WidgetKind::Frontmatter | WidgetKind::Toc)
+    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. } | WidgetKind::Frontmatter | WidgetKind::Toc(_))
 }
 
 /// Aperçu sous la source quand le widget est en cours d'édition (comme Obsidian).
@@ -102,7 +106,7 @@ pub fn show(ui: &mut Ui, ws: &mut WidgetState, env: &Env, kind: &WidgetKind, src
             WidgetKind::Mermaid => mermaid(ui, ws, env, src),
             WidgetKind::Table => table(ui, env, src),
             WidgetKind::Embed { target, .. } => embed(ui, ws, env, target, src, id),
-            WidgetKind::Toc => toc(ui, ws, env),
+            WidgetKind::Toc(_) => toc(ui, ws, env),
             _ => {}
         }
     });
@@ -229,21 +233,108 @@ fn mermaid(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str) {
         ws.mermaid.retain(|k, _| *k == key);
         ws.links.retain(|k, _| *k == key);
     }
-    match ws.mermaid.get(&key) {
-        Some(Rendered::Ok(svg)) => {
-            let links = ws.links.entry(key).or_insert_with(|| diagram_links(svg).into()).clone();
-            let img = egui::Image::from_bytes(format!("bytes://mermaid-{key:x}.svg"), egui::load::Bytes::Shared(svg.clone()));
-            if let Some(shown) = add_image(ui, img, ui.available_width(), Color32::WHITE, env.image_scroll) {
-                diagram_clicks(ui, ws, &links, shown, key);
+    // un cadre arrondi comme les blocs de code, le diagramme centré dedans
+    let th = env.th;
+    let framed = egui::Frame::new()
+        .fill(th.block_bg)
+        .stroke(Stroke::new(1.0, th.border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match ws.mermaid.get(&key).cloned() {
+                Some(Rendered::Ok(svg)) => {
+                    let links = ws.links.entry(key).or_insert_with(|| diagram_links(&svg).into()).clone();
+                    let img = egui::Image::from_bytes(format!("bytes://mermaid-{key:x}.svg"), egui::load::Bytes::Shared(svg.clone()));
+                    let shown = if env.image_scroll {
+                        add_image(ui, img, ui.available_width(), Color32::WHITE, true)
+                    } else {
+                        ui.vertical_centered(|ui| add_image(ui, img, ui.available_width(), Color32::WHITE, false)).inner
+                    };
+                    if let Some(shown) = shown {
+                        diagram_clicks(ui, ws, &links, shown, key);
+                    }
+                    Some(svg.clone())
+                }
+                Some(Rendered::Err(e)) => {
+                    ui.label(RichText::new(format!("⚠ Mermaid : {e}")).small().color(Color32::from_rgb(230, 90, 90)));
+                    None
+                }
+                None => {
+                    ui.vertical_centered(|ui| ui.spinner());
+                    None
+                }
+            }
+        });
+    if env.sync {
+        return;
+    }
+    let frame = framed.response.rect;
+    // au survol : « Agrandir » et « Voir la source » en haut à droite du cadre
+    let hover = ui.ctx().pointer_hover_pos().is_some_and(|p| frame.contains(p) && ui.clip_rect().contains(p));
+    let svg = framed.inner;
+    if hover {
+        let side = (th.base * 1.5).round();
+        let mut x = frame.max.x - 8.0;
+        if !env.read_only {
+            let r = egui::Rect::from_min_size(egui::pos2(x - side, frame.min.y + 8.0), vec2(side, side));
+            x -= side + 4.0;
+            if icon_button(ui, ws, r, ui.id().with(("mermaid-src", key)), "Voir la source", th, |p, g, s| {
+                p.text(g.center(), egui::Align2::CENTER_CENTER, "</>", FontId::monospace(g.height() * 0.85), s.color);
+            }) {
+                ws.edit_source = true;
             }
         }
-        Some(Rendered::Err(e)) => {
-            ui.label(RichText::new(format!("⚠ Mermaid : {e}")).small().color(Color32::from_rgb(230, 90, 90)));
-        }
-        None => {
-            ui.spinner();
+        if svg.is_some() {
+            let r = egui::Rect::from_min_size(egui::pos2(x - side, frame.min.y + 8.0), vec2(side, side));
+            if icon_button(ui, ws, r, ui.id().with(("mermaid-zoom", key)), "Agrandir le diagramme", th, |p, g, s| {
+                // deux flèches vers les coins opposés
+                let (a, b) = (g.left_bottom(), g.right_top());
+                let k = g.width() * 0.38;
+                p.line(vec![a + vec2(0.0, -k), a, a + vec2(k, 0.0)], s);
+                p.line(vec![b + vec2(-k, 0.0), b, b + vec2(0.0, k)], s);
+                p.line_segment([a + vec2(1.0, -1.0), a + vec2(k, -k)], s);
+                p.line_segment([b + vec2(-1.0, 1.0), b + vec2(-k, k)], s);
+            }) {
+                ws.zoomed = Some(key);
+            }
         }
     }
+    // le diagramme agrandi, dans une fenêtre modale (Échap ou un clic à côté la ferme)
+    if ws.zoomed == Some(key)
+        && let Some(svg) = svg
+    {
+        let screen = ui.ctx().content_rect();
+        let modal = egui::Modal::new(ui.id().with(("mermaid-modal", key))).show(ui.ctx(), |ui| {
+            let w = screen.width() * 0.85;
+            ui.set_width(w);
+            let img = egui::Image::from_bytes(format!("bytes://mermaid-{key:x}.svg"), egui::load::Bytes::Shared(svg))
+                .max_width(w)
+                .max_height(screen.height() * 0.8)
+                .maintain_aspect_ratio(true);
+            ui.vertical_centered(|ui| ui.add(img));
+        });
+        if modal.should_close() {
+            ws.zoomed = None;
+        }
+    }
+}
+
+/// Un petit bouton dessiné (aucun glyphe de police à part ceux du texte) ; sa zone n'est pas pour le texte. Rend vrai
+/// au clic.
+fn icon_button(ui: &mut Ui, ws: &mut WidgetState, r: egui::Rect, id: egui::Id, tip: &str, th: &Theme, draw: impl FnOnce(&egui::Painter, egui::Rect, Stroke)) -> bool {
+    ws.link_rects.push(r.intersect(ui.clip_rect()));
+    let resp = ui.interact(r, id, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    crate::a11y::label(ui.ctx(), resp.id, tip);
+    let resp = resp.on_hover_text(tip);
+    let p = ui.painter();
+    p.rect(r, 5.0, th.block_bg, Stroke::new(1.0, th.border), egui::StrokeKind::Inside);
+    if resp.hovered() {
+        p.rect_filled(r, 5.0, th.weak.gamma_multiply(0.15));
+    }
+    let color = if resp.hovered() { th.strong } else { th.weak };
+    draw(p, r.shrink(r.width() * 0.27), Stroke::new(1.3, color));
+    resp.clicked()
 }
 
 /// Les nœuds liés d'un diagramme dessiné dans `shown` : la main au survol, la cible en bulle, le clic rendu comme un

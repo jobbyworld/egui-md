@@ -235,6 +235,7 @@ fn builtin_editor(ui: &mut Ui, cx: &PropCtx<'_>, value: &mut Value) -> bool {
                 TextEdit::singleline(&mut s)
                     .id(id)
                     .desired_width(cx.width.min(160.0))
+                    .frame(egui::Frame::NONE)
                     .interactive(!ro),
             );
             crate::a11y::label(ui.ctx(), id, "Valeur numérique");
@@ -274,6 +275,7 @@ fn builtin_editor(ui: &mut Ui, cx: &PropCtx<'_>, value: &mut Value) -> bool {
                     .id(id)
                     .hint_text(hint)
                     .desired_width(190.0)
+                    .frame(egui::Frame::NONE)
                     .interactive(!ro),
             );
             crate::a11y::label(ui.ctx(), id, "Date");
@@ -357,6 +359,7 @@ fn builtin_editor(ui: &mut Ui, cx: &PropCtx<'_>, value: &mut Value) -> bool {
             let r = ui.add(
                 TextEdit::singleline(&mut s)
                     .desired_width(cx.width)
+                    .frame(egui::Frame::NONE)
                     .interactive(!ro),
             );
             crate::a11y::label(ui.ctx(), r.id, "Valeur de la propriété");
@@ -371,6 +374,17 @@ fn builtin_editor(ui: &mut Ui, cx: &PropCtx<'_>, value: &mut Value) -> bool {
             false
         }
     }
+}
+
+/// Le pointeur était-il sur la zone notée à la frame d'avant (`remember_rect`) ? De quoi montrer un bouton au survol
+/// d'une ligne sans changer sa mise en page.
+fn hovered_last_frame(ui: &Ui, id: Id) -> bool {
+    let r: Option<egui::Rect> = ui.data(|d| d.get_temp(id.with("hover-rect")));
+    r.is_some_and(|r| ui.rect_contains_pointer(r))
+}
+
+fn remember_rect(ui: &Ui, id: Id, r: egui::Rect) {
+    ui.data_mut(|d| d.insert_temp(id.with("hover-rect"), r));
 }
 
 /// Garde le texte en cours de saisie tant que le champ a le focus (évite de le réécrire à chaque frame).
@@ -399,22 +413,29 @@ fn chips(ui: &mut Ui, cx: &PropCtx<'_>, items: &mut Vec<String>) -> bool {
     ui.vertical(|ui| {
         ui.horizontal_wrapped(|ui| {
             let mut remove = None;
+            let th = crate::theme::Theme::from_ui(ui);
             for (i, it) in items.iter().enumerate() {
-                egui::Frame::new()
-                    .fill(ui.visuals().widgets.inactive.weak_bg_fill)
-                    .corner_radius(10.0)
-                    .inner_margin(Margin::symmetric(8, 1))
+                // pastille discrète (police à chasse fixe, coins peu arrondis) ; le × ne paraît qu'au survol
+                let cid = cx.id.with(("chip", i));
+                let hovered = !ro && hovered_last_frame(ui, cid);
+                let r = egui::Frame::new()
+                    .fill(th.block_bg)
+                    .stroke(egui::Stroke::new(1.0, th.border))
+                    .corner_radius(4.0)
+                    .inner_margin(Margin::symmetric(6, 1))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
-                        ui.label(if tags { format!("#{it}") } else { it.clone() });
+                        ui.label(RichText::new(if tags { format!("#{it}") } else { it.clone() }).monospace().size(th.base * 0.85).color(th.text));
                         if !ro
                             && ui
-                                .add(egui::Button::new(RichText::new("×").small()).frame(false))
+                                .add_visible(hovered, egui::Button::new(RichText::new("×").small()).frame(false))
+                                .on_hover_text("Retirer")
                                 .clicked()
                         {
                             remove = Some(i);
                         }
                     });
+                remember_rect(ui, cid, r.response.rect);
             }
             if let Some(i) = remove {
                 items.remove(i);
@@ -424,7 +445,7 @@ fn chips(ui: &mut Ui, cx: &PropCtx<'_>, items: &mut Vec<String>) -> bool {
                 let r = ui.add(
                     TextEdit::singleline(&mut buf)
                         .id(in_id)
-                        .hint_text("+")
+                        .hint_text(RichText::new("+").color(ui.visuals().weak_text_color()))
                         .desired_width(90.0)
                         .frame(egui::Frame::NONE),
                 );
@@ -528,26 +549,38 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
     let mut edits: Vec<FmEdit> = vec![];
     let mut raw_toggle = false;
     let has_raw = p.raw.is_some();
-    egui::Frame::new()
-        .fill(th.code_bg)
-        .corner_radius(6.0)
-        .inner_margin(Margin::same(8))
+    // à la Claude : pas de boîte, des lignes « nom | valeur » et un trait fin dessous. Ouvert, le chevron de repli est
+    // dans la marge de gauche (au survol) ; replié, il reste une ligne « Propriétés (n) ».
+    let panel_id = base.with("panel");
+    let panel_hovered = hovered_last_frame(ui, panel_id);
+    let shown = egui::Frame::new()
+        .inner_margin(Margin { left: 0, right: 0, top: 2, bottom: 10 })
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            if open && !has_raw {
+                let top = ui.cursor().min;
+                let row_h = ui.text_style_height(&egui::TextStyle::Body);
+                let hit = egui::Rect::from_center_size(egui::pos2(top.x - 12.0, top.y + row_h / 2.0 + 2.0), egui::vec2(16.0, 16.0));
+                let r = ui.interact(hit, base.with("fold"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                crate::a11y::label(ui.ctx(), r.id, "Replier les propriétés");
+                if panel_hovered || r.hovered() {
+                    crate::style::triangle(ui, hit.shrink(4.0), true, if r.hovered() { th.strong } else { th.weak });
+                }
+                if r.on_hover_text("Replier les propriétés").clicked() {
+                    *p.open = false;
+                }
+            }
+            if !open || has_raw {
             ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(if open { "▾" } else { "▸" }).color(th.weak),
-                        )
-                        .frame(false),
-                    )
-                    .clicked()
-                {
+                let (cr, cresp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+                crate::style::triangle(ui, cr, open, if cresp.hovered() { th.strong } else { th.weak });
+                let lresp = ui.add(
+                    egui::Label::new(RichText::new(format!("Propriétés ({})", parsed.entries.len())).color(th.weak))
+                        .sense(egui::Sense::click()),
+                );
+                if cresp.clicked() || lresp.clicked() {
                     *p.open = !open;
                 }
-                ui.label(
-                    RichText::new(format!("Propriétés ({})", parsed.entries.len())).color(th.weak),
-                );
                 if has_raw {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if raw_mode { "formulaire" } else { "source YAML" };
@@ -557,6 +590,7 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                     });
                 }
             });
+            }
             if !open {
                 return;
             }
@@ -578,7 +612,7 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                         .color(Color32::from_rgb(230, 90, 90)),
                 );
             }
-            let key_w = 140.0;
+            let key_w = 130.0;
             let del_w = 28.0;
             let gap = ui.spacing().item_spacing.x;
             // lignes pleine largeur : clé | valeur (le reste) | corbeille
@@ -586,7 +620,8 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
             let val_w = (full - key_w - del_w - 2.0 * gap).max(140.0);
             for (i, e) in parsed.entries.iter().enumerate() {
                 let pid = base.with(i);
-                ui.horizontal_top(|ui| {
+                let row_hovered = hovered_last_frame(ui, pid.with("row"));
+                let row = ui.horizontal_top(|ui| {
                     // nom (renommage validé à la perte du focus)
                     ui.allocate_ui(egui::vec2(key_w, 0.0), |ui| {
                         ui.set_width(key_w);
@@ -603,6 +638,7 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                                 .desired_width(key_w)
                                 .interactive(!ro)
                                 .frame(egui::Frame::NONE)
+                                .font(egui::FontId::proportional(th.base * 0.87))
                                 .text_color(color),
                         );
                         crate::a11y::label(ui.ctx(), kid, "Nom de la propriété");
@@ -662,21 +698,25 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                             });
                         }
                     });
-                    // suppression
+                    // suppression : au survol de la ligne
                     if !ro
                         && ui
-                            .add(egui::Button::new(RichText::new("🗑").color(th.weak)).frame(false))
+                            .add_visible(row_hovered, egui::Button::new(RichText::new("🗑").color(th.weak)).frame(false))
                             .on_hover_text("Supprimer la propriété")
                             .clicked()
                     {
                         edits.push(FmEdit::Remove { key: e.key.clone() });
                     }
                 });
+                remember_rect(ui, pid.with("row"), row.response.rect);
             }
             if !ro {
-                add_row(ui, base.with("add"), &host, &parsed, &mut edits);
+                add_row(ui, base.with("add"), &host, &parsed, &mut edits, panel_hovered);
             }
         });
+    remember_rect(ui, panel_id, shown.response.rect);
+    let r = shown.response.rect;
+    ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, th.border));
 
     if raw_toggle && let Some(r) = p.raw {
         *r = !*r;
@@ -698,13 +738,17 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
 }
 
 /// Ligne « ajouter une propriété » : nom + Entrée, ou clic sur une propriété connue.
-fn add_row(ui: &mut Ui, id: Id, host: &std::rc::Rc<dyn PropertyHost>, parsed: &fm::Frontmatter, edits: &mut Vec<FmEdit>) {
+fn add_row(ui: &mut Ui, id: Id, host: &std::rc::Rc<dyn PropertyHost>, parsed: &fm::Frontmatter, edits: &mut Vec<FmEdit>, panel_hovered: bool) {
     let mut buf: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    // discrète : paraît au survol du panneau (sa place reste réservée, rien ne bouge)
+    let visible = panel_hovered || !buf.is_empty() || ui.memory(|m| m.has_focus(id));
     ui.horizontal_wrapped(|ui| {
-        let r = ui.add(
+        let r = ui.add_visible(
+            visible,
             TextEdit::singleline(&mut buf)
                 .id(id)
-                .hint_text("+ ajouter une propriété")
+                .hint_text(RichText::new("+ ajouter une propriété").color(ui.visuals().weak_text_color()))
+                .frame(egui::Frame::NONE)
                 .desired_width(180.0),
         );
         crate::a11y::label(ui.ctx(), id, "Nouvelle propriété");
@@ -717,6 +761,9 @@ fn add_row(ui: &mut Ui, id: Id, host: &std::rc::Rc<dyn PropertyHost>, parsed: &f
                 value: ty.default_value(),
             });
             buf.clear();
+        }
+        if !visible {
+            return;
         }
         let q = buf.to_lowercase();
         let cands: Vec<(String, PropType)> = host

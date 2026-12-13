@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Résultat d'un rendu mermaid (mis en cache par contenu).
+#[derive(Clone)]
 pub enum Rendered {
     #[cfg_attr(not(feature = "mermaid"), allow(dead_code))]
     Ok(Arc<[u8]>),

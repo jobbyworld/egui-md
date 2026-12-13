@@ -25,7 +25,7 @@ use md_core::live::commands::{self, prev_char, word_at, word_left, word_right};
 use md_core::live::syntax::{LineKind, Marker, Structure};
 use md_core::live::{Doc, EditKind, Sel};
 
-use layout::{Caches, Layout, LayoutParams, Opts, QUOTE_W, Role};
+use layout::{CODE_PAD_X, Caches, Layout, LayoutParams, Opts, QUOTE_W, Role};
 use md_core::live::syntax::WidgetKind;
 use table_edit::{Outcome, TableEdit};
 use widgets::{Env, WidgetState};
@@ -562,7 +562,15 @@ impl MarkdownEditor {
         });
         self.scroll_offset = scrolled.state.clamped_offset().y;
         if self.floating_toc {
-            let items = self.toc_items.clone();
+            // le sommaire flottant s'arrête au niveau 3 (comme celui de Claude)
+            // avec les numéros des titres seulement s'ils sont affichés
+            let numbers = self.opts.heading_numbers;
+            let items: Vec<TocItem> = self
+                .toc_items
+                .iter()
+                .filter(|t| t.depth < 3)
+                .map(|t| TocItem { number: if numbers { t.number.clone() } else { String::new() }, ..t.clone() })
+                .collect();
             if let Some(k) = self.toc.show(ui, scrolled.inner_rect, self.scroll_offset, &items) {
                 self.scroll_to = items.get(k).map(|t| t.index);
                 ui.ctx().request_repaint();
@@ -586,6 +594,10 @@ impl MarkdownEditor {
 
     /// L'éditeur dans le flux de l'`ui` (la zone de défilement est celle de l'hôte).
     pub fn show_flow(&mut self, ui: &mut Ui) -> Output {
+        with_text_size(ui, |ui| self.show_flow_inner(ui))
+    }
+
+    fn show_flow_inner(&mut self, ui: &mut Ui) -> Output {
         #[cfg(feature = "svg-text")]
         crate::svgtext::install(ui.ctx());
         if !self.bar_drawn {
@@ -831,6 +843,10 @@ impl MarkdownEditor {
     /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
     /// de l'`ui` : point d'entrée de l'export PDF. Renvoie la position des titres et des liens.
     pub fn show_static(&mut self, ui: &mut Ui) -> StaticLayout {
+        with_text_size(ui, |ui| self.show_static_inner(ui))
+    }
+
+    fn show_static_inner(&mut self, ui: &mut Ui) -> StaticLayout {
         #[cfg(feature = "svg-text")]
         crate::svgtext::install(ui.ctx());
         let th = Theme::from_ui(ui);
@@ -1006,22 +1022,29 @@ impl MarkdownEditor {
 
     /// Dessine les lignes ; renvoie vrai si un widget a pris une autre hauteur que celle prévue.
     #[allow(clippy::too_many_arguments)]
-    /// Le bouton Copier d'un bloc de code, en haut à droite, dessiné quand la souris est sur le bloc : il copie le
-    /// contenu sans les fences, puis montre une coche. Sa zone s'ajoute à celles des liens des diagrammes : un appui là
-    /// n'est pas pour le texte (le caret n'entre pas dans le bloc). Rend vrai s'il est dessiné.
+    /// L'en-tête d'un bloc de code, en haut à droite (comme Claude) : le langage puis le bouton Copier, qui copie le
+    /// contenu sans les fences et montre une coche un instant. La zone du bouton s'ajoute à celles des liens des
+    /// diagrammes : un appui là n'est pas pour le texte (le caret n'entre pas dans le bloc). Dans un rendu statique
+    /// (aide d'une application, export PDF), le bouton ne paraît qu'au survol du bloc : un PDF n'a que le langage.
     #[allow(clippy::too_many_arguments)]
-    fn copy_button(&mut self, ui: &mut Ui, painter: &egui::Painter, lay: &Layout, w: &md_core::live::syntax::Widget, rect: Rect, top: f32, th: &Theme) -> bool {
-        let last = &lay.views[w.lines.end.saturating_sub(1).max(w.lines.start)];
-        let first = &lay.views[w.lines.start];
-        let block = Rect::from_min_max(pos2(rect.min.x, rect.min.y + first.y), pos2(rect.max.x, rect.min.y + last.y + last.h));
+    fn code_header(&mut self, ui: &mut Ui, painter: &egui::Painter, lay: &Layout, w: &md_core::live::syntax::Widget, lang: &str, rect: Rect, top: f32, th: &Theme) {
         let now = ui.input(|i| i.time);
         let copied = self.copied.is_some_and(|(at, t)| at == w.range.start && now - t < 1.5);
-        let hover = ui.ctx().pointer_hover_pos().is_some_and(|p| block.contains(p) && ui.clip_rect().contains(p));
-        if !hover && !copied {
-            return false;
-        }
         let side = (th.base * 1.4).round();
-        let r = Rect::from_min_size(pos2(rect.max.x - 4.0 - side, top + 2.0), vec2(side, side));
+        let r = Rect::from_min_size(pos2(rect.max.x - CODE_PAD_X + 6.0 - side, top), vec2(side, side));
+        let shown = !self.exporting || copied || {
+            let last = &lay.views[w.lines.end.saturating_sub(1).max(w.lines.start)];
+            let first = &lay.views[w.lines.start];
+            let block = Rect::from_min_max(pos2(rect.min.x, rect.min.y + first.y), pos2(rect.max.x, rect.min.y + last.y + last.h));
+            ui.ctx().pointer_hover_pos().is_some_and(|p| block.contains(p) && ui.clip_rect().contains(p))
+        };
+        if !lang.is_empty() {
+            let x = if shown { r.min.x - 4.0 } else { r.max.x };
+            painter.text(pos2(x, r.center().y), Align2::RIGHT_CENTER, lang, FontId::proportional(th.base * 0.75), th.weak);
+        }
+        if !shown {
+            return;
+        }
         self.ws.link_rects.push(r.intersect(ui.clip_rect()));
         let resp = ui.interact(r, self.id_salt.with(("code_copy", w.range.start)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         crate::a11y::label(ui.ctx(), resp.id, "Copier le code");
@@ -1037,7 +1060,7 @@ impl MarkdownEditor {
         }
         let s = Stroke::new(1.3, color);
         let g = r.shrink(side * 0.24);
-        if self.copied.is_some_and(|(at, t)| at == w.range.start && now - t < 1.5) {
+        if copied {
             // une coche
             painter.line(vec![g.lerp_inside(vec2(0.1, 0.55)), g.lerp_inside(vec2(0.4, 0.85)), g.lerp_inside(vec2(0.95, 0.2))], s);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -1047,10 +1070,9 @@ impl MarkdownEditor {
             let back = Rect::from_min_max(g.min, g.max - vec2(d, d));
             let front = Rect::from_min_max(g.min + vec2(d, d), g.max);
             painter.rect_stroke(back, 2.0, s, egui::StrokeKind::Middle);
-            painter.rect_filled(front, 2.0, th.code_bg);
+            painter.rect_filled(front, 2.0, th.block_bg);
             painter.rect_stroke(front, 2.0, s, egui::StrokeKind::Middle);
         }
-        true
     }
 
     fn paint(&mut self, ui: &mut Ui, lay: &Layout, rect: Rect, full: Rect, th: &Theme, lines: std::ops::RangeInclusive<usize>, focused: bool, moved: bool) -> bool {
@@ -1059,9 +1081,25 @@ impl MarkdownEditor {
         let sel = self.doc.sel;
         let width = rect.width();
         let mut dirty = false;
+        let mut framed: Option<usize> = None;
         for i in lines {
             let l = &lay.st.lines[i];
             let v = &lay.views[i];
+            // bloc de code : un seul cadre arrondi pour tout le bloc, dessiné avant sa première ligne visible
+            if let LineKind::Code { block, .. } = l.kind
+                && framed != Some(block)
+            {
+                framed = Some(block);
+                let b = &lay.st.code_blocks[block];
+                let (a, z) = (lay.line_of(b.start), lay.line_of(b.end.saturating_sub(1)).max(lay.line_of(b.start)));
+                let (va, vz) = (&lay.views[a], &lay.views[z]);
+                // un diagramme qui remplace sa source a son propre cadre ; en cours d'édition, le cadre entoure la
+                // source seule, pas l'aperçu dessous
+                if !matches!(va.role, Role::WidgetTop(_) | Role::Hidden) {
+                    let r = Rect::from_min_max(pos2(rect.min.x, origin.y + va.y), pos2(rect.max.x, origin.y + vz.y + vz.h - vz.extra));
+                    painter.rect(r, 8.0, th.block_bg, Stroke::new(1.0, th.border), egui::StrokeKind::Inside);
+                }
+            }
             if v.role == Role::Hidden {
                 continue;
             }
@@ -1069,18 +1107,9 @@ impl MarkdownEditor {
             // widget (à la place des lignes, ou en aperçu sous la source)
             if let Some((k, wr)) = lay.widget_rect(i) {
                 let w = &lay.st.widgets[k];
-                let outline: Vec<TocItem> = if w.kind == WidgetKind::Toc {
-                    lay.st
-                        .lines
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(j, l)| {
-                            let (no, gi) = (l.heading_no.as_ref()?, lay.heading_index(j)?);
-                            Some(TocItem { index: gi, depth: no.matches('.').count(), number: no.clone(), text: heading_text(&lay.text[l.start..l.end]), y: 0.0 })
-                        })
-                        .collect()
-                } else {
-                    vec![]
+                let outline: Vec<TocItem> = match w.kind {
+                    WidgetKind::Toc(o) => toc_outline(&lay, w.lines.start, o),
+                    _ => vec![],
                 };
                 let env = Env {
                     th,
@@ -1175,6 +1204,16 @@ impl MarkdownEditor {
                     self.scroll_to = Some(gi);
                     ui.ctx().request_repaint();
                 }
+                if std::mem::take(&mut self.ws.edit_source) {
+                    // « Voir la source » : le caret au début de la première ligne du bloc, après la fence
+                    let src = &lay.text[w.range.clone()];
+                    let p = w.range.start + src.find('\n').map_or(src.len(), |n| n + 1);
+                    self.doc.set_sel(Sel::caret(p.min(w.range.end)));
+                    if let Some(wid) = self.widget_id {
+                        ui.memory_mut(|m| m.request_focus(wid));
+                    }
+                    dirty = true;
+                }
                 if let Some(link) = self.ws.link.take() {
                     self.pending_link = Some(link);
                     ui.ctx().request_repaint();
@@ -1191,9 +1230,6 @@ impl MarkdownEditor {
             let g = lay.galley(i);
             let row0 = g.rows.first().map_or(g.size().y * 0.5, |r| r.rect().center().y);
             let line_h = v.h - v.extra;
-            if l.is_code() {
-                painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, th.code_bg);
-            }
             // callout : fond teinté et barre de couleur ; code : langage en haut à droite
             let mut callout = None;
             if let (false, Some(k)) = (self.opts.source, l.widget) {
@@ -1206,10 +1242,7 @@ impl MarkdownEditor {
                         callout = Some(c);
                     }
                     WidgetKind::Code { lang } if i == w.lines.start + 1 => {
-                        // au survol du bloc, le bouton Copier prend la place du langage
-                        if !self.copy_button(ui, &painter, lay, w, rect, top, th) && !lang.is_empty() {
-                            painter.text(pos2(rect.max.x - 6.0, top + 2.0), Align2::RIGHT_TOP, lang, FontId::proportional(th.base * 0.75), th.weak);
-                        }
+                        self.code_header(ui, &painter, lay, w, lang, rect, top, th);
                     }
                     _ => {}
                 }
@@ -1573,4 +1606,49 @@ fn paint_range(p: &egui::Painter, lay: &Layout, i: usize, a: usize, b: usize, pa
             p.rect_filled(r.translate(o.to_vec2()), 0.0, fill);
         }
     }
+}
+
+/// Donne au texte de l'éditeur la taille [`crate::theme::TEXT_SIZE`] (comme Claude), puis rend à l'`ui` son style.
+fn with_text_size<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let saved = ui.style().clone();
+    for s in [egui::TextStyle::Body, egui::TextStyle::Button, egui::TextStyle::Monospace] {
+        if let Some(font) = ui.style_mut().text_styles.get_mut(&s) {
+            font.size = crate::theme::TEXT_SIZE;
+        }
+    }
+    let r = f(ui);
+    ui.set_style(saved);
+    r
+}
+
+/// Les titres d'un bloc `[TOC]` placé à la ligne `at`, selon ses réglages : avec `local`, les sous-titres de la
+/// section qui contient le bloc (tout le document s'il est avant le premier titre) ; avec `levels`, les N premiers
+/// niveaux de la table. `depth` est relatif au premier niveau de la table (pour le retrait).
+fn toc_outline(lay: &Layout, at: usize, o: md_core::live::syntax::TocOptions) -> Vec<TocItem> {
+    let level = |j: usize| match lay.st.lines[j].kind {
+        LineKind::Heading(h) => Some(h as usize),
+        _ => None,
+    };
+    // la section du bloc : le dernier titre au-dessus, jusqu'au titre suivant de même niveau ou plus haut
+    let (from, to) = match (0..at).rev().find_map(|j| level(j).map(|h| (j, h))).filter(|_| o.local) {
+        Some((p, h)) => {
+            let end = (p + 1..lay.st.lines.len()).find(|&j| level(j).is_some_and(|l| l <= h)).unwrap_or(lay.st.lines.len());
+            (p + 1, end)
+        }
+        None => (0, lay.st.lines.len()),
+    };
+    let items: Vec<TocItem> = (from..to)
+        .filter_map(|j| {
+            let l = &lay.st.lines[j];
+            let (no, gi) = (l.heading_no.as_ref()?, lay.heading_index(j)?);
+            Some(TocItem { index: gi, depth: no.matches('.').count(), number: no.clone(), text: heading_text(&lay.text[l.start..l.end]), y: 0.0 })
+        })
+        .collect();
+    // premier niveau de la table : le plus haut des titres retenus
+    let base = items.iter().map(|t| t.depth).min().unwrap_or(0);
+    items
+        .into_iter()
+        .filter(|t| o.levels.is_none_or(|n| t.depth - base < n))
+        .map(|t| TocItem { depth: t.depth - base, ..t })
+        .collect()
 }

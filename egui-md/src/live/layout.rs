@@ -90,6 +90,10 @@ const DIM: u16 = 1 << 8;
 const HIDE: u16 = 1 << 9;
 const MISSING: u16 = 1 << 10;
 pub const QUOTE_W: f32 = 18.0;
+/// retrait du texte d'un bloc de code dans son cadre
+pub const CODE_PAD_X: f32 = 14.0;
+/// hauteur d'une fence masquée : la marge haute et basse du cadre d'un bloc de code
+pub const FENCE_H: f32 = 12.0;
 pub const LIST_W: f32 = 26.0;
 
 /// Caches conservés d'une frame à l'autre.
@@ -251,7 +255,7 @@ impl Layout {
             x += li.indent as f32 * th.base * 0.45 + LIST_W;
         }
         if l.is_code() {
-            x = 8.0;
+            x = CODE_PAD_X;
         }
         let mut pad_top = match l.kind {
             LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
@@ -362,7 +366,7 @@ impl Layout {
     fn estimate(&self, i: usize, v: &LineView) -> f32 {
         let l = &self.st.lines[i];
         if matches!(l.kind, LineKind::Code { fence: true, .. }) && !v.revealed {
-            return 6.0;
+            return FENCE_H;
         }
         let size = self.base_size(i);
         let chars = self.text[l.content()..l.end].chars().count() as f32;
@@ -424,7 +428,8 @@ impl Layout {
             Role::Preview(k) => (k, v.y + v.h - v.extra, v.extra),
             _ => return None,
         };
-        let x = v.x.max(4.0);
+        // un diagramme (bloc de code) s'aligne sur les cadres des blocs de code, au bord de la colonne
+        let x = if self.st.lines[i].is_code() { 0.0 } else { v.x.max(4.0) };
         Some((k, egui::Rect::from_min_size(egui::pos2(x, top + WIDGET_PAD), egui::vec2(self.width - x, (h - 2.0 * WIDGET_PAD).max(1.0)))))
     }
 
@@ -678,7 +683,7 @@ impl Layout {
         }
         let galley = self.ctx.fonts_mut(|fo| {
             let row_h = fo.row_height(&fmt(0).font_id);
-            job.first_row_min_height = if fence && !revealed { 6.0 } else { row_h };
+            job.first_row_min_height = if fence && !revealed { FENCE_H } else { row_h };
             if job.text.is_empty() {
                 job.append("", 0.0, fmt(0));
             }
