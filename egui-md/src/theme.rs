@@ -19,7 +19,8 @@ pub struct Theme {
     pub border: Color32,
 }
 
-/// Taille du texte normal de l'éditeur (celle de Claude) ; titres et code en sont des multiples.
+/// Taille par défaut du texte normal de l'éditeur (celle de Claude, voir `MarkdownEditor::set_text_size`) ; titres et
+/// code en sont des multiples.
 pub const TEXT_SIZE: f32 = 15.0;
 
 impl Theme {

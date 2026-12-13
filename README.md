@@ -29,7 +29,7 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 | | |
 |---|---|
 | Texte | gras, italique, barré, `code`, `==surligné==`, liens, liens wiki `[[cible#section\|alias]]` : syntaxe visible seulement sous le caret |
-| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`), sommaire flottant (`set_floating_toc`, jusqu'au niveau 3) ; table des matières `[TOC]` dans le texte, avec ses options `niveaux=N` (N niveaux) et `local` (les sous-titres de la section du bloc, pour un sommaire de chapitre) : `[TOC local niveaux=2]` |
+| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`), sommaire flottant (`set_floating_toc`, jusqu'au niveau 3), taille du texte (`set_text_size`, 15 par défaut ; titres et code en sont des multiples) ; table des matières `[TOC]` dans le texte, avec ses options `niveaux=N` (N niveaux) et `local` (les sous-titres de la section du bloc, pour un sommaire de chapitre) : `[TOC local niveaux=2]` |
 | Listes | puces, numéros recalculés (règle CommonMark, la source n'est pas réécrite), cases à cocher cliquables ; Entrée continue la liste, Tab / Maj+Tab indentent |
 | Code | coloration (syntect, Gherkin intégré), langage affiché, fences visibles seulement dans le bloc |
 | Callouts | `> [!type]± titre` teintés, titre par défaut, repliés (`-`) tant que le caret n'y est pas |
