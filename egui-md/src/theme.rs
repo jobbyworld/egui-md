@@ -34,11 +34,12 @@ impl Theme {
             strong: v.strong_text_color(),
             weak: v.weak_text_color(),
             link: v.hyperlink_color,
-            code_bg: v.extreme_bg_color,
+            // en clair, un voile noir léger : l'`extreme_bg_color` d'un hôte peut être translucide ou foncé (finder-rs)
+            code_bg: if v.dark_mode { v.extreme_bg_color } else { Color32::from_black_alpha(14) },
             accent: v.selection.bg_fill,
             sel_fill: v.selection.bg_fill.gamma_multiply(0.45),
             mono: FontId::monospace(base * 0.87),
-            block_bg: lerp(v.panel_fill, v.extreme_bg_color, if v.dark_mode { 0.35 } else { 0.6 }),
+            block_bg: if v.dark_mode { lerp(v.panel_fill, v.extreme_bg_color, 0.35) } else { Color32::from_black_alpha(8) },
             border: v.weak_text_color().gamma_multiply(0.3),
         }
     }

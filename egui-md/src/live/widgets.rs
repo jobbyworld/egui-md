@@ -116,22 +116,28 @@ pub fn show(ui: &mut Ui, ws: &mut WidgetState, env: &Env, kind: &WidgetKind, src
 /// Table des matières cliquable (numérotée) ; le clic choisit le titre à rejoindre.
 fn toc(ui: &mut Ui, ws: &mut WidgetState, env: &Env) {
     let th = env.th;
-    egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).corner_radius(6.0).fill(th.code_bg).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new("Table des matières").small().color(th.weak));
-        if env.outline.is_empty() {
-            ui.label(RichText::new("(aucun titre)").color(th.weak));
-        }
-        for e in env.outline {
-            ui.horizontal(|ui| {
-                ui.add_space(16.0 * e.depth as f32);
-                ui.label(RichText::new(&e.number).color(th.weak).small());
-                if ui.link(&e.text).clicked() {
-                    ws.jump = Some(e.index);
-                }
-            });
-        }
-    });
+    // le cadre des blocs de code
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .corner_radius(8.0)
+        .fill(th.block_bg)
+        .stroke(egui::Stroke::new(1.0, th.border))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Table des matières").small().color(th.weak));
+            if env.outline.is_empty() {
+                ui.label(RichText::new("(aucun titre)").color(th.weak));
+            }
+            for e in env.outline {
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0 * e.depth as f32);
+                    ui.label(RichText::new(&e.number).color(th.weak).small());
+                    if ui.link(&e.text).clicked() {
+                        ws.jump = Some(e.index);
+                    }
+                });
+            }
+        });
 }
 
 fn image(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str, width: Option<f32>) {
