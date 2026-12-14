@@ -32,6 +32,35 @@ pub fn wiki_query(text: &str, caret: usize) -> Option<(usize, String)> {
     Some((ls + open + 2, q.to_string()))
 }
 
+/// Requête de mention : `@` qui ouvre un mot (début, espace, `(`…) sur la ligne du caret, suivi de caractères de
+/// nom (`@jo`), ou `@[` sans `]` ni `:` avant le caret (`@[Jean D`). Début : l'octet du `@`.
+pub fn mention_query(text: &str, caret: usize) -> Option<(usize, String)> {
+    let ls = text[..caret].rfind('\n').map_or(0, |i| i + 1);
+    let line = &text[ls..caret];
+    let at = line.rfind('@')?;
+    let prev = line[..at].chars().next_back();
+    if !prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '«' | '“' | '*' | '_' | '~')) {
+        return None;
+    }
+    let q = &line[at + 1..];
+    if let Some(inner) = q.strip_prefix('[') {
+        if inner.contains([']', ':', '[']) {
+            return None;
+        }
+        return Some((ls + at, inner.to_string()));
+    }
+    if !q.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) || q.chars().next().is_some_and(|c| !c.is_alphabetic()) {
+        return None;
+    }
+    Some((ls + at, q.to_string()))
+}
+
+/// Texte d'une mention : `@nom`, ou `@[nom composé]` quand le nom a des espaces ou d'autres caractères.
+pub fn mention_text(name: &str) -> String {
+    let simple = name.chars().next().is_some_and(char::is_alphabetic) && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) && !name.ends_with(['.', '-']);
+    if simple { format!("@{name}") } else { format!("@[{name}]") }
+}
+
 pub enum Action {
     None,
     Accept(usize),

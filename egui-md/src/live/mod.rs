@@ -44,6 +44,8 @@ pub struct Output {
     pub link_clicked: Option<String>,
     /// lien wiki cliqué : cible brute (`note#section`)
     pub wikilink_clicked: Option<String>,
+    /// mention cliquée (`@joachim` → `joachim`, `@[Jean Dupont]` → `Jean Dupont`)
+    pub mention_clicked: Option<String>,
 }
 
 /// Clé de validité d'une mise en page : texte, sélection, révélation, largeur, thème, numéros de titres.
@@ -117,6 +119,7 @@ pub struct MarkdownEditor {
     menu_rect: Option<Rect>,
     slash_menu: bool,
     emoji_completion: bool,
+    mention_completion: bool,
     /// recherche ouverte ; occurrences et occurrence courante de la frame ; barre déjà dessinée par `show`
     search: Option<search::Search>,
     hits: Vec<std::ops::Range<usize>>,
@@ -127,6 +130,12 @@ pub struct MarkdownEditor {
     /// défilement de la zone de `show` : dernier relevé, valeur à appliquer à la prochaine frame
     scroll_offset: f32,
     pending_scroll: Option<f32>,
+    /// suivi des tâches à la Obsidian Tasks : `✅ date` / `❌ date`, récurrence
+    task_tracking: bool,
+    /// date du jour imposée par l'hôte (sinon celle du système, UTC)
+    today: Option<String>,
+    /// menu des états d'une case ouvert par un clic droit : `[` de la case, position (écran)
+    task_menu: Option<(usize, Pos2)>,
 }
 
 /// Largeur de la marge des numéros de titres et des chevrons de repli.
@@ -192,6 +201,7 @@ impl MarkdownEditor {
             menu_rect: None,
             slash_menu: true,
             emoji_completion: true,
+            mention_completion: true,
             search: None,
             hits: vec![],
             hit_cur: None,
@@ -199,7 +209,43 @@ impl MarkdownEditor {
             scroll_caret: false,
             scroll_offset: 0.0,
             pending_scroll: None,
+            task_tracking: false,
+            today: None,
+            task_menu: None,
         }
+    }
+
+    /// Suivi des tâches à la Obsidian (extension Tasks) : cocher écrit `✅ AAAA-MM-JJ`, annuler `❌ AAAA-MM-JJ`
+    /// (retirés en décochant) ; une tâche récurrente (`🔁 every week`) cochée laisse au-dessus d'elle sa
+    /// prochaine occurrence, dates avancées. Désactivé par défaut (cocher ne change que la case).
+    pub fn set_task_tracking(&mut self, on: bool) {
+        self.task_tracking = on;
+    }
+
+    /// Date du jour (`AAAA-MM-JJ`) pour les échéances et les dates de fin ; `None` : celle du système (UTC ;
+    /// aucune en WASM, où l'hôte doit la donner).
+    pub fn set_today(&mut self, date: Option<&str>) {
+        self.today = date.map(str::to_string);
+    }
+
+    /// Date du jour utilisée (`AAAA-MM-JJ`).
+    pub fn today(&self) -> Option<String> {
+        self.today.clone().or_else(system_today)
+    }
+
+    /// Tâches du texte (cases `- [ ]`, `- [/]`, `- [x]`…) avec leur état, leur texte, leurs métadonnées
+    /// (📅 échéance, ⏫ priorité, 🔁 récurrence… ou champs `[due:: …]`) et leurs étiquettes, pour que l'hôte
+    /// les indexe.
+    pub fn tasks(&mut self) -> Vec<md_core::live::tasks::Task> {
+        let (st, text) = self.sync_structure();
+        md_core::live::tasks::tasks(&text, &st)
+    }
+
+    /// Met la case dont le `[` est à l'octet `checkbox` (voir [`Self::tasks`]) dans l'état `status`
+    /// (`' '`, `'x'`, `'/'`, `'-'`…), avec le suivi de [`Self::set_task_tracking`].
+    pub fn set_task_status(&mut self, checkbox: usize, status: char) {
+        let today = self.task_tracking.then(|| self.today()).flatten();
+        commands::set_task_status(&mut self.doc, checkbox, status, today.as_deref(), 0.0);
     }
 
     /// Défilement vertical de la zone de `show` à la dernière frame (à garder dans l'historique de l'hôte).
@@ -276,6 +322,19 @@ impl MarkdownEditor {
     /// Menu `/` en début de ligne : insère un titre, une liste, un bloc de code, une table…
     pub fn set_slash_menu(&mut self, on: bool) {
         self.slash_menu = on;
+    }
+
+    /// Complétion des mentions après `@` : les personnes déjà mentionnées dans le texte et celles de
+    /// [`WikiHost::suggest_mentions`].
+    pub fn set_mention_completion(&mut self, on: bool) {
+        self.mention_completion = on;
+    }
+
+    /// Mentions du texte (`@joachim`, `@[Jean Dupont]`, `@[Léa : relire]`), hors code, liens et lignes de blocs,
+    /// dans l'ordre : personne, action, position, ligne, texte de la ligne, tâche éventuelle, étiquettes.
+    pub fn mentions(&mut self) -> Vec<md_core::live::tasks::MentionRef> {
+        let (st, text) = self.sync_structure();
+        md_core::live::tasks::mention_refs(&text, &st)
     }
 
     /// Complétion des émojis `:nom` (feature `emoji`).
@@ -622,6 +681,11 @@ impl MarkdownEditor {
         }
         self.sync_folds();
         self.opts.margin_numbers = self.opts.heading_numbers && !self.opts.source;
+        let today = self.today();
+        if self.opts.today.as_deref() != today.as_deref() {
+            self.opts.today = today.map(Rc::from);
+            self.lay = None;
+        }
         let th = Theme::from_ui(ui);
         let id = ui.make_persistent_id(self.id_salt);
         // colonne de contenu et marge
@@ -709,7 +773,8 @@ impl MarkdownEditor {
             } else if pressed && resp.hovered() && !in_table && over_table.is_none() {
                 let task = if self.opts.source { None } else { task_hit(&lay, local, &th) };
                 if let Some(at) = task {
-                    commands::toggle_task(&mut self.doc, at, now);
+                    let today = self.task_tracking.then(|| self.today()).flatten();
+                    commands::toggle_task(&mut self.doc, at, today.as_deref(), now);
                 } else if let (true, Some((url, wiki))) = (follow || cell_link.is_some(), hover_link.clone()) {
                     if wiki { wikilink_clicked = Some(url) } else { link_clicked = Some(url) }
                 } else {
@@ -740,6 +805,15 @@ impl MarkdownEditor {
             let (a, b) = (self.doc.line_start(h), self.doc.line_end(h));
             self.doc.set_sel(Sel::new(a, (b + 1).min(self.doc.text.len())));
         }
+        // clic droit sur une case : menu des états (à faire, en cours, faite, annulée, reportée…)
+        if resp.secondary_clicked()
+            && !self.opts.source
+            && let Some(p) = resp.interact_pointer_pos()
+            && let Some(at) = task_hit(&lay, p - origin, &th)
+        {
+            self.task_menu = Some((at, p));
+        }
+        self.task_menu_ui(ui, id, &th, now);
 
         // ---------------- clavier / IME / presse-papiers
         let focused = ui.memory(|m| m.has_focus(id));
@@ -851,7 +925,11 @@ impl MarkdownEditor {
         if let Some((u, w)) = self.pending_link.take() {
             if w { wikilink_clicked = Some(u) } else { link_clicked = Some(u) }
         }
-        Output { changed, response: resp, link_clicked, wikilink_clicked }
+        let mention_clicked = link_clicked.as_deref().and_then(|u| u.strip_prefix(layout::MENTION_PREFIX)).map(str::to_string);
+        if mention_clicked.is_some() {
+            link_clicked = None;
+        }
+        Output { changed, response: resp, link_clicked, wikilink_clicked, mention_clicked }
     }
 
     /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
@@ -922,7 +1000,7 @@ impl MarkdownEditor {
                 continue;
             }
             let b = lay.built(i);
-            for (r, url, _) in &b.links {
+            for (r, url, _) in b.links.iter().filter(|l| !l.1.starts_with(layout::MENTION_PREFIX)) {
                 for rr in range_rects(&lay, i, r.start, r.end) {
                     out.links.push(StaticLink { rect: rr.translate(o.to_vec2()), url: url.clone() });
                 }
@@ -981,6 +1059,29 @@ impl MarkdownEditor {
         {
             let items = snippets::slash_matches(&q).into_iter().map(|(label, snip)| complete::Item { label, insert: snip, detail: String::new() }).collect();
             return Some((byte(start), items));
+        }
+        if self.mention_completion
+            && let Some((start, q)) = complete::mention_query(text, head)
+        {
+            // les personnes déjà mentionnées, puis celles de l'hôte ; sans doublon, filtrées par la requête
+            let ql = q.to_lowercase();
+            let mut names: Vec<String> = vec![];
+            // structure de la dernière frame (son texte, un peu en retard pendant la frappe, suffit pour les noms)
+            if let Some((_, st, t)) = &self.st {
+                names.extend(md_core::live::tasks::mention_refs(t, st).into_iter().map(|m| m.name));
+            }
+            if let Some(w) = &self.wiki {
+                names.extend(w.suggest_mentions(&q));
+            }
+            let mut seen = std::collections::HashSet::new();
+            let items: Vec<_> = names
+                .into_iter()
+                .filter(|n| seen.insert(n.to_lowercase()))
+                .filter(|n| n.to_lowercase().contains(&ql) && n.to_lowercase() != ql)
+                .take(12)
+                .map(|n| complete::Item { insert: format!("{} ", complete::mention_text(&n)), label: n, detail: String::new() })
+                .collect();
+            return Some((start, items));
         }
         if self.emoji_completion
             && let Some((start, q)) = snippets::open_emoji(text, ch)
@@ -1128,9 +1229,14 @@ impl MarkdownEditor {
                     WidgetKind::Toc(o) => toc_outline(&lay, w.lines.start, o),
                     _ => vec![],
                 };
+                let block_tasks = if let WidgetKind::Tasks(o) = &w.kind { task_rows(lay, w.lines.start, o) } else { vec![] };
+                let block_mentions = if let WidgetKind::Mentions(o) = &w.kind { mention_rows(lay, w.lines.start, o) } else { vec![] };
                 let env = Env {
                     th,
                     outline: &outline,
+                    tasks: &block_tasks,
+                    mentions: &block_mentions,
+                    today: self.opts.today.as_deref(),
                     base_dir: self.base_dir.as_deref(),
                     document_path: self.document_path.as_deref(),
                     embed: self.embed.as_ref(),
@@ -1220,6 +1326,20 @@ impl MarkdownEditor {
                 if let Some(gi) = self.ws.jump.take() {
                     self.scroll_to = Some(gi);
                     ui.ctx().request_repaint();
+                }
+                if let Some(at) = self.ws.task_toggle.take() {
+                    let today = self.task_tracking.then(|| self.today()).flatten();
+                    commands::toggle_task(&mut self.doc, at, today.as_deref(), ui.input(|i| i.time));
+                    dirty = true;
+                }
+                if let Some(at) = self.ws.task_goto.take() {
+                    // le caret à la fin de la ligne de la tâche
+                    self.doc.set_sel(Sel::caret(self.doc.line_end(at)));
+                    self.scroll_caret = true;
+                    if let Some(wid) = self.widget_id {
+                        ui.memory_mut(|m| m.request_focus(wid));
+                    }
+                    dirty = true;
                 }
                 if std::mem::take(&mut self.ws.edit_source) {
                     // « Voir la source » : le caret au début de la première ligne du bloc, après la fence
@@ -1333,7 +1453,7 @@ impl MarkdownEditor {
                 let cy = o.y + row0;
                 let cx = o.x - 12.0;
                 match (&li.task, &li.marker) {
-                    (Some((_, done)), _) => paint_checkbox(&painter, pos2(cx, cy), *done, th),
+                    (Some((_, status)), _) => paint_checkbox(&painter, pos2(cx, cy), *status, th),
                     (None, Marker::Bullet(_)) => {
                         if li.indent >= 2 {
                             painter.circle_stroke(pos2(cx, cy), 2.6, Stroke::new(1.2, th.text));
@@ -1612,15 +1732,98 @@ fn task_hit(lay: &Layout, local: Pos2, th: &Theme) -> Option<usize> {
     Rect::from_center_size(c, vec2(18.0, 18.0)).contains(local).then_some(l.start + at)
 }
 
-fn paint_checkbox(p: &egui::Painter, c: Pos2, done: bool, th: &Theme) {
+/// Case d'une tâche selon son état : vide, cochée (`x`), à moitié pleine (`/`), barrée (`-`), ou un symbole
+/// (`>`, `<`, `?`, `!`, `*`, autre caractère).
+fn paint_checkbox(p: &egui::Painter, c: Pos2, status: char, th: &Theme) {
     let r = Rect::from_center_size(c, vec2(13.0, 13.0));
-    if done {
-        p.rect_filled(r, 3.0, th.accent);
-        let s = Stroke::new(1.8, Color32::WHITE);
-        p.line_segment([pos2(r.min.x + 3.0, c.y), pos2(c.x - 1.0, r.max.y - 3.5)], s);
-        p.line_segment([pos2(c.x - 1.0, r.max.y - 3.5), pos2(r.max.x - 2.5, r.min.y + 3.0)], s);
-    } else {
-        p.rect_stroke(r, 3.0, Stroke::new(1.3, th.weak), egui::StrokeKind::Inside);
+    let outline = |col: Color32| {
+        p.rect_stroke(r, 3.0, Stroke::new(1.3, col), egui::StrokeKind::Inside);
+    };
+    match status {
+        ' ' => outline(th.weak),
+        'x' | 'X' => {
+            p.rect_filled(r, 3.0, th.accent);
+            let s = Stroke::new(1.8, Color32::WHITE);
+            p.line_segment([pos2(r.min.x + 3.0, c.y), pos2(c.x - 1.0, r.max.y - 3.5)], s);
+            p.line_segment([pos2(c.x - 1.0, r.max.y - 3.5), pos2(r.max.x - 2.5, r.min.y + 3.0)], s);
+        }
+        '/' => {
+            outline(th.accent);
+            let half = Rect::from_min_max(r.min, pos2(c.x, r.max.y)).shrink(2.0);
+            p.rect_filled(half, egui::CornerRadius { nw: 2, sw: 2, ne: 0, se: 0 }, th.accent);
+        }
+        '-' => {
+            outline(th.weak);
+            p.line_segment([pos2(r.min.x + 3.0, c.y), pos2(r.max.x - 3.0, c.y)], Stroke::new(1.8, th.weak));
+        }
+        other => {
+            let col = match other {
+                '!' => Color32::from_rgb(220, 70, 50),
+                '?' => Color32::from_rgb(200, 140, 20),
+                '*' => Color32::from_rgb(210, 160, 0),
+                _ => th.accent,
+            };
+            outline(col);
+            let g = match other {
+                '>' => "›",
+                '<' => "‹",
+                '*' => "★",
+                _ => "",
+            };
+            let t = if g.is_empty() { other.to_string() } else { g.to_string() };
+            p.text(c + vec2(0.0, 0.5), Align2::CENTER_CENTER, t, FontId::proportional(10.5), col);
+        }
+    }
+}
+
+impl MarkdownEditor {
+    /// Menu des états d'une case (ouvert par un clic droit) : choisir un état le met dans le texte.
+    fn task_menu_ui(&mut self, ui: &Ui, id: Id, th: &Theme, now: f64) {
+        let Some((at, pos)) = self.task_menu else { return };
+        let b = self.doc.text.as_bytes();
+        if b.get(at) != Some(&b'[') || b.get(at + 2) != Some(&b']') {
+            self.task_menu = None;
+            return;
+        }
+        let cur = (b[at + 1] as char).to_ascii_lowercase();
+        let mut picked = None;
+        let shown = egui::Area::new(id.with("task_menu")).order(egui::Order::Foreground).constrain(true).fixed_pos(pos).show(ui.ctx(), |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(150.0);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    for s in md_core::live::tasks::STATUSES {
+                        let r = ui.selectable_label(cur == s.symbol, format!("       {}", s.name));
+                        paint_checkbox(ui.painter(), pos2(r.rect.min.x + 13.0, r.rect.center().y), s.symbol, th);
+                        crate::a11y::label(ui.ctx(), r.id, s.name);
+                        if r.clicked() {
+                            picked = Some(s.symbol);
+                        }
+                    }
+                });
+            });
+        });
+        let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
+        let just_opened = ui.input(|i| i.pointer.secondary_clicked());
+        if let Some(c) = picked {
+            let today = self.task_tracking.then(|| self.today()).flatten();
+            commands::set_task_status(&mut self.doc, at, c, today.as_deref(), now);
+            self.task_menu = None;
+        } else if ui.input(|i| i.key_pressed(Key::Escape)) || (outside && !just_opened) {
+            self.task_menu = None;
+        }
+    }
+}
+
+/// Date du jour du système (UTC) ; aucune en WASM.
+fn system_today() -> Option<String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+        Some(md_core::live::tasks::format_date(secs.div_euclid(86_400)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
     }
 }
 
@@ -1700,6 +1903,67 @@ fn toc_outline(lay: &Layout, at: usize, o: md_core::live::syntax::TocOptions) ->
         .into_iter()
         .filter(|t| o.levels.is_none_or(|n| t.depth - base < n))
         .map(|t| TocItem { depth: t.depth - base, ..t })
+        .collect()
+}
+
+/// Lignes de la section qui contient la ligne `at` (tout le texte s'il n'y a pas de titre au-dessus ou sans `local`).
+fn section_lines(lay: &Layout, at: usize, local: bool) -> std::ops::Range<usize> {
+    let level = |j: usize| match lay.st.lines[j].kind {
+        LineKind::Heading(h) => Some(h as usize),
+        _ => None,
+    };
+    match (0..at).rev().find_map(|j| level(j).map(|h| (j, h))).filter(|_| local) {
+        Some((p, h)) => p + 1..(p + 1..lay.st.lines.len()).find(|&j| level(j).is_some_and(|l| l <= h)).unwrap_or(lay.st.lines.len()),
+        None => 0..lay.st.lines.len(),
+    }
+}
+
+/// Étiquette `want` (minuscules) parmi `tags` : `#a` retient aussi `#a/b`.
+fn has_tag(tags: &[String], want: &str) -> bool {
+    tags.iter().any(|g| {
+        let g = g.to_lowercase();
+        g == want || g.strip_prefix(want).is_some_and(|r| r.starts_with('/'))
+    })
+}
+
+/// Les mentions d'un bloc `[mention]` placé à la ligne `at`, selon ses réglages (section, étiquettes, personnes,
+/// tâches seulement / ouvertes / fermées).
+fn mention_rows(lay: &Layout, at: usize, o: &md_core::live::syntax::MentionBlockOptions) -> Vec<md_core::live::tasks::MentionRef> {
+    use md_core::live::syntax::MentionScope;
+    use md_core::live::tasks::{StatusKind, status_kind};
+    let lines = section_lines(lay, at, o.local);
+    lay.mentions()
+        .iter()
+        .filter(|m| lines.contains(&m.line))
+        .filter(|m| o.people.is_empty() || o.people.iter().any(|p| m.name.to_lowercase() == *p))
+        .filter(|m| o.tags.iter().all(|t| has_tag(&m.tags, t)))
+        .filter(|m| {
+            let closed = m.task.map(|(_, c)| matches!(status_kind(c), StatusKind::Done | StatusKind::Cancelled));
+            match o.scope {
+                MentionScope::All => true,
+                MentionScope::Tasks => closed.is_some(),
+                MentionScope::Todo => closed == Some(false),
+                MentionScope::Done => closed == Some(true),
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+/// Les tâches d'un bloc `[todo]` / `[done]` placé à la ligne `at`, selon ses réglages : état (à faire et en cours,
+/// ou faites et annulées), section du bloc avec `local`, étiquettes (toutes requises ; `#a` retient aussi `#a/b`),
+/// personnes mentionnées (toutes requises).
+fn task_rows(lay: &Layout, at: usize, o: &md_core::live::syntax::TaskBlockOptions) -> Vec<md_core::live::tasks::Task> {
+    use md_core::live::tasks::StatusKind;
+    let lines = section_lines(lay, at, o.local);
+    let has = |t: &md_core::live::tasks::Task, want: &str| has_tag(&t.tags, want);
+    lay.tasks()
+        .iter()
+        .filter(|t| lines.contains(&t.line))
+        .filter(|t| matches!(t.kind(), StatusKind::Done | StatusKind::Cancelled) == o.done)
+        .filter(|t| o.tags.iter().all(|w| has(t, w)))
+        .filter(|t| o.people.iter().all(|p| t.mentions_person(p)))
+        .cloned()
         .collect()
 }
 

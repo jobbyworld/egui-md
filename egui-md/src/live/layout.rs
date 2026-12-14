@@ -13,7 +13,10 @@ use std::sync::Arc;
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Color32, Context, FontId, Galley, Stroke, Vec2};
 use md_core::live::Sel;
-use md_core::live::syntax::{BOLD, CODE, ITAL, InlineCache, LINK, LineKind, MARK, STRIKE, Structure, WIKI, WidgetKind};
+use md_core::live::syntax::{BOLD, CODE, ITAL, InlineCache, LINK, LineKind, MARK, MENTION, STRIKE, Structure, WIKI, WidgetKind};
+
+/// Préfixe des destinations de mentions dans `Built::links` (jamais dans une adresse) : `\u{1}nom`.
+pub const MENTION_PREFIX: char = '\u{1}';
 
 use super::widgets;
 use crate::code::Highlighter;
@@ -58,6 +61,8 @@ pub struct Opts {
     pub callouts_flipped: Rc<std::collections::BTreeSet<usize>>,
     /// mode source : toute la syntaxe visible, police à chasse fixe, ni widgets ni gouttière
     pub source: bool,
+    /// date du jour (`AAAA-MM-JJ`) : échéances dépassées ou du jour en couleur
+    pub today: Option<Rc<str>>,
 }
 
 /// Rôle d'une ligne vis-à-vis des blocs widgets.
@@ -92,6 +97,9 @@ pub const WIDGET_PAD: f32 = 6.0;
 const DIM: u16 = 1 << 8;
 const HIDE: u16 = 1 << 9;
 const MISSING: u16 = 1 << 10;
+/// métadonnée de tâche (pastille) ; sa variante (couleur) dans les bits 12 à 14
+const TMETA: u16 = 1 << 11;
+const TMETA_SHIFT: u16 = 12;
 pub const QUOTE_W: f32 = 18.0;
 /// retrait du texte d'un bloc de code dans son cadre
 pub const CODE_PAD_X: f32 = 14.0;
@@ -130,6 +138,10 @@ pub struct Layout {
     callout_ord: Vec<Option<usize>>,
     /// blocs de code déjà lus (le texte ne change pas pendant la vie d'une mise en page)
     code_cache: RefCell<std::collections::HashMap<usize, Rc<CodeBlock>>>,
+    /// tâches du texte (calculées à la première demande : dépendances ⛔, blocs `[todo]`)
+    tasks: OnceCell<Rc<Vec<md_core::live::tasks::Task>>>,
+    /// mentions du texte (calculées à la première demande : blocs `[mention]`)
+    mentions: OnceCell<Rc<Vec<md_core::live::tasks::MentionRef>>>,
 }
 
 pub struct LayoutParams<'a> {
@@ -164,6 +176,8 @@ impl Layout {
             fold_by: vec![None; n],
             callout_ord: vec![],
             code_cache: Default::default(),
+            tasks: OnceCell::new(),
+            mentions: OnceCell::new(),
         };
         let mut c = 0;
         lay.callout_ord = lay
@@ -219,6 +233,16 @@ impl Layout {
         h.write_u64(self.width.to_bits() as u64);
         h.write_u64(self.th.dark as u64);
         h.finish()
+    }
+
+    /// Tâches du texte (une passe, gardée le temps de la mise en page).
+    pub fn tasks(&self) -> Rc<Vec<md_core::live::tasks::Task>> {
+        self.tasks.get_or_init(|| Rc::new(md_core::live::tasks::tasks(&self.text, &self.st))).clone()
+    }
+
+    /// Mentions du texte (une passe, gardée le temps de la mise en page).
+    pub fn mentions(&self) -> Rc<Vec<md_core::live::tasks::MentionRef>> {
+        self.mentions.get_or_init(|| Rc::new(md_core::live::tasks::mention_refs(&self.text, &self.st))).clone()
     }
 
     fn widget_h(&self, k: usize, c: &Caches) -> f32 {
@@ -621,12 +645,39 @@ impl Layout {
                 }
                 set(a, b, style);
                 if let Some(u) = &sp.url {
-                    links.push((a..b, u.clone(), sp.style == WIKI));
+                    let u = if sp.style == MENTION { format!("{MENTION_PREFIX}{u}") } else { u.clone() };
+                    links.push((a..b, u, sp.style == WIKI));
                 }
                 let m = if self.touches(a, b) { DIM } else { HIDE };
                 for r in &sp.marks {
                     set(r.start + off, r.end + off, m);
                 }
+            }
+        }
+
+        // tâche : métadonnées (dates, priorité, récurrence…) en pastilles
+        let task = if self.opts.source { None } else { l.cls.list.as_ref().and_then(|x| x.task).map(|t| t.1) };
+        if let Some(status) = task {
+            use md_core::live::tasks::{Field, Priority, StatusKind, parse_meta, status_kind};
+            let open = matches!(status_kind(status), StatusKind::Todo | StatusKind::InProgress);
+            let today = self.opts.today.as_deref();
+            for m in parse_meta(&text[content..l.end]) {
+                let blocked = || {
+                    let all = self.tasks();
+                    let open_ids = md_core::live::tasks::open_ids(&all);
+                    m.value.split(',').any(|d| open_ids.contains(d.trim()))
+                };
+                let variant: u16 = match m.field {
+                    Field::DependsOn if open && blocked() => 1,
+                    Field::Due if open && today.is_some_and(|t| m.value.as_str() < t) => 1,
+                    Field::Due if open && today.is_some_and(|t| m.value.as_str() == t) => 2,
+                    Field::Done => 3,
+                    Field::Priority(Priority::Highest | Priority::High) if open => 4,
+                    Field::Priority(Priority::Medium) if open => 5,
+                    Field::Priority(Priority::Low | Priority::Lowest) if open => 6,
+                    _ => 0,
+                };
+                set(content + m.range.start, content + m.range.end, TMETA | variant << TMETA_SHIFT);
             }
         }
 
@@ -638,14 +689,20 @@ impl Layout {
             (LineKind::Heading(_), _) => th.strong,
             _ => th.text,
         };
-        let task_done = !self.opts.source && l.cls.list.as_ref().and_then(|x| x.task).is_some_and(|t| t.1);
+        let task_done = task.is_some_and(|c| {
+            use md_core::live::tasks::{StatusKind, status_kind};
+            matches!(status_kind(c), StatusKind::Done | StatusKind::Cancelled)
+        });
         let fence = matches!(l.kind, LineKind::Code { fence: true, .. });
         let fmt = |f: u16| {
             let (f8, link) = (f as u8, f & (LINK | WIKI) as u16 != 0);
             let code = mono || f8 & CODE != 0;
             let font = if code { FontId::monospace(if mono { size } else { size * 0.92 }) } else { FontId::proportional(size) };
+            let mention = f8 & MENTION != 0 && f & DIM == 0;
             let c = if f & DIM != 0 || fence || task_done || f & MISSING != 0 {
                 th.weak
+            } else if mention {
+                th.accent
             } else if link {
                 th.link
             } else if f8 & BOLD != 0 {
@@ -653,6 +710,16 @@ impl Layout {
             } else {
                 color
             };
+            if f & TMETA != 0 {
+                let (fg, bg) = task_meta_colors((f >> TMETA_SHIFT) & 7, th);
+                return TextFormat {
+                    font_id: FontId::proportional(size * 0.88),
+                    color: if task_done { th.weak } else { fg },
+                    background: if task_done { Color32::TRANSPARENT } else { bg },
+                    valign: egui::Align::Center,
+                    ..Default::default()
+                };
+            }
             TextFormat {
                 font_id: font,
                 color: c,
@@ -661,6 +728,8 @@ impl Layout {
                     th.code_bg
                 } else if f8 & MARK != 0 {
                     Color32::from_rgba_unmultiplied(255, 208, 0, if th.dark { 70 } else { 110 })
+                } else if mention {
+                    th.accent.gamma_multiply(if th.dark { 0.22 } else { 0.14 })
                 } else {
                     Color32::TRANSPARENT
                 },
@@ -808,5 +877,23 @@ impl Hasher for Fx {
     }
     fn finish(&self) -> u64 {
         self.0
+    }
+}
+
+/// Couleurs (texte, fond) d'une pastille de tâche : 0 neutre, 1 échéance dépassée, 2 échéance du jour,
+/// 3 date de fin, 4 priorité haute, 5 moyenne, 6 basse.
+fn task_meta_colors(variant: u16, th: &Theme) -> (Color32, Color32) {
+    let tint = |c: Color32| (c, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), if th.dark { 40 } else { 28 }));
+    let (red, orange, green, blue) = if th.dark {
+        (Color32::from_rgb(255, 110, 100), Color32::from_rgb(240, 170, 60), Color32::from_rgb(110, 200, 120), Color32::from_rgb(120, 170, 255))
+    } else {
+        (Color32::from_rgb(200, 40, 30), Color32::from_rgb(190, 110, 0), Color32::from_rgb(30, 130, 60), Color32::from_rgb(40, 100, 210))
+    };
+    match variant {
+        1 | 4 => tint(red),
+        2 | 5 => tint(orange),
+        3 => tint(green),
+        6 => tint(blue),
+        _ => (th.weak, if th.dark { Color32::from_white_alpha(14) } else { Color32::from_black_alpha(12) }),
     }
 }

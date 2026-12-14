@@ -6,6 +6,7 @@
 
 pub mod commands;
 pub mod syntax;
+pub mod tasks;
 
 use std::ops::Range;
 

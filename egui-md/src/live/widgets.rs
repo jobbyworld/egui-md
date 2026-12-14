@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
-use md_core::live::syntax::{BOLD, CODE, ITAL, LINK, MARK, STRIKE, WIKI, WidgetKind, inline_spans};
+use md_core::live::syntax::{BOLD, CODE, ITAL, LINK, MARK, MENTION, STRIKE, WIKI, WidgetKind, inline_spans};
 
 use crate::media::{DiagramLink, MermaidChan, Rendered, add_image, diagram_links, diagram_target, embed_height, extract, hash_of, image_uri, render_mermaid, shift_headings};
 use crate::table::{self, Align};
@@ -29,6 +29,10 @@ pub struct WidgetState {
     pub collected: Vec<(f32, crate::StaticLayout)>,
     /// titre (rang) choisi dans une table des matières à cette frame
     pub jump: Option<usize>,
+    /// case (`[` dans le texte) cochée dans un bloc `[todo]` / `[done]` à cette frame
+    pub task_toggle: Option<usize>,
+    /// tâche (`[` de sa case) choisie dans un bloc `[todo]` / `[done]` : le caret va à sa ligne
+    pub task_goto: Option<usize>,
     /// les liens de chaque diagramme rendu (même clé que `mermaid`)
     links: HashMap<u64, Arc<[DiagramLink]>>,
     /// lien d'un diagramme cliqué à cette frame : la cible et vrai pour un lien wiki
@@ -64,6 +68,11 @@ pub struct Env<'a> {
     pub mermaid_theme: Option<&'a str>,
     /// plan du document (pour `[TOC]`)
     pub outline: &'a [crate::floating_toc::TocItem],
+    /// tâches retenues par un bloc `[todo]` / `[done]`, et la date du jour
+    pub tasks: &'a [md_core::live::tasks::Task],
+    /// mentions retenues par un bloc `[mention]`
+    pub mentions: &'a [md_core::live::tasks::MentionRef],
+    pub today: Option<&'a str>,
 }
 
 thread_local! {
@@ -81,7 +90,7 @@ pub fn estimate(kind: &WidgetKind, src: &str, th: &Theme) -> f32 {
         WidgetKind::Image { width: Some(w), .. } => w * 0.6,
         WidgetKind::Table => src.lines().count().saturating_sub(1) as f32 * th.base * 1.7 + 8.0,
         WidgetKind::Embed { .. } => 120.0,
-        WidgetKind::Toc(_) => 60.0,
+        WidgetKind::Toc(_) | WidgetKind::Tasks(_) | WidgetKind::Mentions(_) => 60.0,
         WidgetKind::Frontmatter => 40.0 + src.lines().count() as f32 * th.base * 1.8,
         _ => 200.0,
     }
@@ -89,7 +98,7 @@ pub fn estimate(kind: &WidgetKind, src: &str, th: &Theme) -> f32 {
 
 /// Le widget remplace-t-il ses lignes (sinon : les lignes restent, stylées) ?
 pub fn replaces(kind: &WidgetKind) -> bool {
-    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. } | WidgetKind::Frontmatter | WidgetKind::Toc(_))
+    matches!(kind, WidgetKind::Image { .. } | WidgetKind::Mermaid | WidgetKind::Table | WidgetKind::Embed { .. } | WidgetKind::Frontmatter | WidgetKind::Toc(_) | WidgetKind::Tasks(_) | WidgetKind::Mentions(_))
 }
 
 /// Aperçu sous la source quand le widget est en cours d'édition (comme Obsidian).
@@ -107,6 +116,8 @@ pub fn show(ui: &mut Ui, ws: &mut WidgetState, env: &Env, kind: &WidgetKind, src
             WidgetKind::Table => table(ui, env, src),
             WidgetKind::Embed { target, .. } => embed(ui, ws, env, target, src, id),
             WidgetKind::Toc(_) => toc(ui, ws, env),
+            WidgetKind::Tasks(o) => task_block(ui, ws, env, o),
+            WidgetKind::Mentions(o) => mention_block(ui, ws, env, o),
             _ => {}
         }
     });
@@ -138,6 +149,142 @@ fn toc(ui: &mut Ui, ws: &mut WidgetState, env: &Env) {
                 });
             }
         });
+}
+
+/// Bloc `[todo]` / `[done]` : les tâches retenues, chacune avec sa case (cocher coche la ligne d'origine), son
+/// texte (un clic va à la ligne) et son échéance.
+fn task_block(ui: &mut Ui, ws: &mut WidgetState, env: &Env, o: &md_core::live::syntax::TaskBlockOptions) {
+    let th = env.th;
+    let framed = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .corner_radius(8.0)
+        .fill(th.block_bg)
+        .stroke(egui::Stroke::new(1.0, th.border))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut title = format!("{} · {}", if o.done { "Faites" } else { "À faire" }, env.tasks.len());
+            for t in &o.tags {
+                title.push_str(&format!("  #{t}"));
+            }
+            for p in &o.people {
+                title.push_str(&if p.contains(' ') { format!("  @[{p}]") } else { format!("  @{p}") });
+            }
+            if o.local {
+                title.push_str("  (section)");
+            }
+            ui.label(RichText::new(title).small().color(th.weak));
+            if env.tasks.is_empty() {
+                ui.label(RichText::new("(aucune tâche)").color(th.weak));
+            }
+            for t in env.tasks {
+                ui.horizontal(|ui| {
+                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, th.base * 1.3), egui::Sense::click());
+                    super::paint_checkbox(ui.painter(), r.center(), t.status, th);
+                    crate::a11y::label(ui.ctx(), resp.id, &format!("Case : {}", t.text));
+                    if !env.read_only && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        ws.task_toggle = Some(t.checkbox);
+                    }
+                    let closed = matches!(t.kind(), md_core::live::tasks::StatusKind::Done | md_core::live::tasks::StatusKind::Cancelled);
+                    let mut job = rich_job(&t.text, th, th.base, if closed { th.weak } else { th.text }, ui.available_width() - 110.0);
+                    if closed {
+                        for s in &mut job.sections {
+                            s.format.strikethrough = Stroke::new(1.0, th.weak);
+                        }
+                    }
+                    let resp = ui.add(egui::Label::new(job).sense(egui::Sense::click()));
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Aller à la tâche").clicked() {
+                        ws.task_goto = Some(t.checkbox);
+                    }
+                    if t.is_blocked() {
+                        ui.label(RichText::new("⛔").small().color(Color32::from_rgb(220, 70, 50))).on_hover_text(format!("Attend : {}", t.blocked_by.join(", ")));
+                    }
+                    if let Some(d) = t.due() {
+                        let overdue = env.today.is_some_and(|today| t.is_overdue(today));
+                        let c = if overdue { Color32::from_rgb(220, 70, 50) } else { th.weak };
+                        ui.label(RichText::new(format!("📅 {d}")).small().color(c));
+                    }
+                });
+            }
+        });
+    // un appui dans le bloc est pour ses cases et ses tâches, pas pour le texte (le caret n'y entre pas)
+    ws.link_rects.push(framed.response.rect.intersect(ui.clip_rect()));
+}
+
+/// Bloc `[mention]` : les mentions retenues groupées par personne (dans l'ordre de première apparition) ; chaque
+/// ligne : sa case si c'est une tâche (cocher coche la ligne d'origine), l'action de `@[nom : action]`, le texte de
+/// la ligne (un clic y met le caret).
+fn mention_block(ui: &mut Ui, ws: &mut WidgetState, env: &Env, o: &md_core::live::syntax::MentionBlockOptions) {
+    use md_core::live::syntax::MentionScope;
+    use md_core::live::tasks::{StatusKind, status_kind};
+    let th = env.th;
+    // personnes dans l'ordre de première apparition (casse ignorée, première graphie gardée)
+    let mut groups: Vec<(String, Vec<&md_core::live::tasks::MentionRef>)> = vec![];
+    for m in env.mentions {
+        match groups.iter_mut().find(|g| g.0.to_lowercase() == m.name.to_lowercase()) {
+            Some(g) => g.1.push(m),
+            None => groups.push((m.name.clone(), vec![m])),
+        }
+    }
+    let framed = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .corner_radius(8.0)
+        .fill(th.block_bg)
+        .stroke(egui::Stroke::new(1.0, th.border))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut title = format!("Mentions · {}", env.mentions.len());
+            for p in &o.people {
+                title.push_str(&if p.contains(' ') { format!("  @[{p}]") } else { format!("  @{p}") });
+            }
+            for t in &o.tags {
+                title.push_str(&format!("  #{t}"));
+            }
+            match o.scope {
+                MentionScope::All => {}
+                MentionScope::Tasks => title.push_str("  (tâches)"),
+                MentionScope::Todo => title.push_str("  (à faire)"),
+                MentionScope::Done => title.push_str("  (faites)"),
+            }
+            if o.local {
+                title.push_str("  (section)");
+            }
+            ui.label(RichText::new(title).small().color(th.weak));
+            if groups.is_empty() {
+                ui.label(RichText::new("(aucune mention)").color(th.weak));
+            }
+            for (name, refs) in &groups {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("@{name}  ·  {}", refs.len())).color(th.accent).strong());
+                for m in refs {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        let closed = m.task.is_some_and(|(_, c)| matches!(status_kind(c), StatusKind::Done | StatusKind::Cancelled));
+                        if let Some((at, status)) = m.task {
+                            let (r, resp) = ui.allocate_exact_size(vec2(18.0, th.base * 1.3), egui::Sense::click());
+                            super::paint_checkbox(ui.painter(), r.center(), status, th);
+                            crate::a11y::label(ui.ctx(), resp.id, &format!("Case : {}", m.context));
+                            if !env.read_only && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                ws.task_toggle = Some(at);
+                            }
+                        }
+                        if let Some(a) = &m.action {
+                            ui.label(RichText::new(format!("{a}  —")).color(if closed { th.weak } else { th.strong }).strong());
+                        }
+                        let mut job = rich_job(&m.context, th, th.base * 0.95, th.weak, ui.available_width());
+                        if closed {
+                            for s in &mut job.sections {
+                                s.format.strikethrough = Stroke::new(1.0, th.weak);
+                            }
+                        }
+                        let resp = ui.add(egui::Label::new(job).sense(egui::Sense::click()));
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Aller à la ligne").clicked() {
+                            ws.task_goto = Some(m.range.start);
+                        }
+                    });
+                }
+            }
+        });
+    ws.link_rects.push(framed.response.rect.intersect(ui.clip_rect()));
 }
 
 fn image(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str, width: Option<f32>) {
@@ -394,7 +541,9 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
                 0.0,
                 TextFormat {
                     font_id: if f8 & CODE != 0 { FontId::monospace(size * 0.92) } else { FontId::proportional(size) },
-                    color: if link {
+                    color: if f8 & MENTION != 0 {
+                        th.accent
+                    } else if link {
                         th.link
                     } else if f8 & BOLD != 0 {
                         th.strong
@@ -406,6 +555,8 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
                         th.code_bg
                     } else if f8 & MARK != 0 {
                         Color32::from_rgba_unmultiplied(255, 208, 0, if th.dark { 70 } else { 110 })
+                    } else if f8 & MENTION != 0 {
+                        th.accent.gamma_multiply(if th.dark { 0.22 } else { 0.14 })
                     } else {
                         Color32::TRANSPARENT
                     },

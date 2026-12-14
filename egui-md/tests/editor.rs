@@ -97,6 +97,66 @@ fn clicking_the_checkbox_toggles_the_task() {
 }
 
 #[test]
+fn obsidian_task_states_and_done_date() {
+    let mut h = harness("- [/] en cours 📅 2026-12-01\n- [-] annulée\n");
+    h.state_mut().set_task_tracking(true);
+    h.state_mut().set_today(Some("2026-12-14"));
+    h.run();
+    let t = h.state_mut().tasks();
+    assert_eq!((t[0].status, t[0].text.as_str(), t[0].due()), ('/', "en cours", Some("2026-12-01")));
+    assert!(t[0].is_overdue("2026-12-14"));
+    // un clic : en cours → faite, datée
+    click(&mut h, Pos2::new(8.0 + 26.0 - 12.0, 16.0));
+    assert_eq!(h.state().text(), "- [x] en cours 📅 2026-12-01 ✅ 2026-12-14\n- [-] annulée\n");
+    // clic droit sur la 2e case, puis « En cours » dans le menu
+    let pos = Pos2::new(8.0 + 26.0 - 12.0, 16.0 + 24.0);
+    h.event(Event::PointerMoved(pos));
+    h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+    h.run();
+    h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.run();
+    h.get_by_label("En cours").click();
+    h.run();
+    assert_eq!(h.state().text(), "- [x] en cours 📅 2026-12-01 ✅ 2026-12-14\n- [/] annulée\n");
+}
+
+#[test]
+fn todo_block_toggles_and_goes_to_the_task() {
+    let mut h = harness("# Actions\n\n[todo]\n\n## Projet\n\n- [ ] écrire 🆔 w1\n- [ ] relire ⛔ w1\n- [x] lancer\n");
+    h.state_mut().set_today(Some("2026-12-14"));
+    h.run();
+    // le bloc ne montre que les tâches ouvertes
+    assert!(h.query_by_label("Case : lancer").is_none());
+    h.get_by_label("Case : écrire").click();
+    h.run();
+    assert!(h.state().text().contains("- [x] écrire 🆔 w1"), "{}", h.state().text());
+    h.run();
+    // « relire » n'est plus bloquée ; un clic sur son texte met le caret au bout de sa ligne
+    h.get_by_label("relire").click();
+    h.run();
+    h.run();
+    let t = h.state().text().to_string();
+    let end = t.find("relire ⛔ w1").unwrap() + "relire ⛔ w1".len();
+    assert_eq!(h.state().doc.sel.head, end);
+}
+
+#[test]
+fn snapshot_todo_block() {
+    let mut h = harness("[todo]\n\n- [ ] écrire 🆔 w1 📅 2026-12-01\n- [/] relire ⛔ w1 📅 2027-01-10\n- [x] lancer\n\n[done]\n");
+    h.state_mut().set_today(Some("2026-12-14"));
+    h.run();
+    h.snapshot("live_todo_block");
+}
+
+#[test]
+fn snapshot_obsidian_tasks() {
+    let mut h = harness("- [ ] à faire ⏫ 📅 2026-12-01 #travail\n- [/] en cours 🔼 📅 2026-12-14\n- [ ] plus tard 🔁 every week ⏳ 2027-01-04\n- [?] question 🔽\n- [>] reportée [due:: 2027-03-01]\n- [!] importante\n- [-] annulée ❌ 2026-12-12\n- [x] faite ✅ 2026-12-09\n");
+    h.state_mut().set_today(Some("2026-12-14"));
+    h.run();
+    h.snapshot("live_obsidian_tasks");
+}
+
+#[test]
 fn arrows_walk_through_revealed_syntax() {
     let mut h = harness("a **b** c\n");
     focus_start(&mut h);
@@ -245,6 +305,7 @@ struct S {
     ed: MarkdownEditor,
     link: Option<String>,
     wiki: Option<String>,
+    mention: Option<String>,
 }
 
 fn harness2(ed: MarkdownEditor) -> Harness<'static, S> {
@@ -257,8 +318,11 @@ fn harness2(ed: MarkdownEditor) -> Harness<'static, S> {
             if o.wikilink_clicked.is_some() {
                 s.wiki = o.wikilink_clicked;
             }
+            if o.mention_clicked.is_some() {
+                s.mention = o.mention_clicked;
+            }
         },
-        S { ed, link: None, wiki: None },
+        S { ed, link: None, wiki: None, mention: None },
     );
     h.run();
     h
@@ -279,6 +343,88 @@ fn plain_link_click_follows_links() {
     let mut h = harness2(ed);
     click2(&mut h, Pos2::new(14.0, 14.0), Modifiers::NONE);
     assert_eq!(h.state().link.as_deref(), Some("https://x.y"));
+}
+
+#[test]
+fn clicking_a_mention_reports_the_person() {
+    let mut ed = MarkdownEditor::new("@[Jean Dupont : relire] et @joachim\n");
+    ed.set_plain_link_click(true);
+    let mut h = harness2(ed);
+    click2(&mut h, Pos2::new(20.0, 14.0), Modifiers::NONE);
+    assert_eq!(h.state().mention.as_deref(), Some("Jean Dupont"));
+    assert!(h.state().link.is_none());
+    let m = h.state_mut().ed.mentions();
+    assert_eq!((m[0].action.as_deref(), m[1].name.as_str()), (Some("relire"), "joachim"));
+}
+
+struct People;
+impl egui_md::WikiHost for People {
+    fn suggest_mentions(&self, _q: &str) -> Vec<String> {
+        vec!["Jean Dupont".into(), "Léa".into()]
+    }
+}
+
+#[test]
+fn mention_completion_offers_known_people() {
+    let mut h = harness("Déjà vu : @joachim.\n\n");
+    h.state_mut().set_wikilink_host(People);
+    focus_start(&mut h);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    // un nom avec espace s'insère en @[…]
+    type_text(&mut h, "@jea");
+    h.run();
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "Déjà vu : @joachim.\n\n@[Jean Dupont] ");
+    // un nom déjà mentionné dans le texte
+    type_text(&mut h, "et @jo");
+    h.run();
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().text(), "Déjà vu : @joachim.\n\n@[Jean Dupont] et @joachim ");
+    // pas de menu dans une adresse
+    type_text(&mut h, "x@jo");
+    h.run();
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().text().ends_with("x@jo\n"), "{:?}", h.state().text());
+}
+
+#[test]
+fn snapshot_mentions() {
+    let mut h = harness("Réunion avec @joachim et @[Jean Dupont].\n\n- [ ] Rapport @[Léa : relire le chapitre 2] 📅 2026-12-20\n- [ ] Écrire à jean@exemple.fr, pas une mention\n\n[todo @[Léa]]\n");
+    h.run();
+    h.snapshot("live_mentions");
+}
+
+#[test]
+fn mention_block_groups_filters_and_clicks() {
+    let md = "[mention @[Jean Dupont] todo]\n\nRéunion avec @[Jean Dupont].\n\n- [ ] Écrire @[Jean Dupont : brouillon]\n- [x] Lire @[jean dupont]\n- [ ] Voir @léa\n";
+    let mut h = harness(md);
+    h.run();
+    // tâches ouvertes de Jean seulement
+    assert!(h.query_by_label("Case : Écrire @[Jean Dupont : brouillon]").is_some());
+    assert!(h.query_by_label("Case : Lire @[jean dupont]").is_none());
+    assert!(h.query_by_label("Case : Voir @léa").is_none());
+    h.get_by_label("Case : Écrire @[Jean Dupont : brouillon]").click();
+    h.run();
+    assert!(h.state().text().contains("- [x] Écrire"), "{}", h.state().text());
+    // les mentions de la ligne du bloc ne comptent pas
+    assert_eq!(h.state_mut().mentions().len(), 4);
+}
+
+#[test]
+fn snapshot_mention_block() {
+    let md = "[mention]\n\nRéunion avec @joachim et @[Jean Dupont].\n\n- [ ] Budget @joachim 📅 2026-12-18\n- [/] Maquette @[Jean Dupont : valider les couleurs]\n- [x] Contrat @[Jean Dupont : signer]\n";
+    let mut h = harness(md);
+    h.run();
+    h.snapshot("live_mention_block");
+}
+
+#[test]
+fn todo_block_filters_by_person() {
+    let mut h = harness("[todo @[Jean Dupont]]\n\n- [ ] écrire @[Jean Dupont : brouillon]\n- [ ] relire @joachim\n");
+    h.run();
+    assert!(h.query_by_label("Case : écrire @[Jean Dupont : brouillon]").is_some());
+    assert!(h.query_by_label("Case : relire @joachim").is_none());
 }
 
 #[test]
@@ -836,7 +982,7 @@ fn link_harness(ed: MarkdownEditor) -> Harness<'static, S> {
                 s.wiki = o.wikilink_clicked;
             }
         },
-        S { ed, link: None, wiki: None },
+        S { ed, link: None, wiki: None, mention: None },
     )
 }
 

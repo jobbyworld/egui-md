@@ -2,13 +2,16 @@
 
 use crate::{scan_headings, split, Block, BlockKind, Document};
 
-/// Une tâche `- [ ]` / `- [x]` dans un bloc `Text`.
+/// Une tâche `- [ ]` / `- [x]` (ou autre état : `[/]`, `[-]`… voir `live::tasks`) dans un bloc `Text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRef {
     pub block_id: u64,
     /// offset en octets du `[` dans `Block::source`
     pub offset: usize,
+    /// faite ou annulée
     pub checked: bool,
+    /// caractère d'état entre les crochets
+    pub status: char,
 }
 
 fn merge_text(blocks: &mut Vec<Block>) {
@@ -228,13 +231,14 @@ impl Document {
         let Some(path) = self.path_of(block_id) else { return false };
         let Some(b) = self.block_at(&path) else { return false };
         let src = &b.source;
-        let ok = src.get(offset..offset + 3).is_some_and(|s| s == "[ ]" || s == "[x]" || s == "[X]");
+        let b = src.as_bytes();
+        let ok = b.get(offset) == Some(&b'[') && b.get(offset + 2) == Some(&b']') && b.get(offset + 1).is_some_and(|&c| crate::live::tasks::is_status_char(c));
         if !ok {
             return false;
         }
         let mut new = src.clone();
-        let c = if &src[offset + 1..offset + 2] == " " { "x" } else { " " };
-        new.replace_range(offset + 1..offset + 2, c);
+        let c = crate::live::tasks::next_on_click(b[offset + 1] as char);
+        new.replace_range(offset + 1..offset + 2, &c.to_string());
         self.set_source(&path, &new, None);
         true
     }
@@ -294,8 +298,11 @@ fn collect_tasks(b: &Block, out: &mut Vec<TaskRef>) {
             let ind = line.len() - t.len();
             if let Some(r) = t.strip_prefix(['-', '*', '+']).and_then(|r| r.strip_prefix(' ')) {
                 let pos = off + ind + 2;
-                if r.starts_with("[ ]") || r.starts_with("[x]") || r.starts_with("[X]") {
-                    out.push(TaskRef { block_id: b.id, offset: pos, checked: !r.starts_with("[ ]") });
+                let rb = r.as_bytes();
+                if rb.len() >= 3 && rb[0] == b'[' && rb[2] == b']' && crate::live::tasks::is_status_char(rb[1]) && rb.get(3).is_none_or(|c| c.is_ascii_whitespace()) {
+                    let status = rb[1] as char;
+                    let checked = matches!(crate::live::tasks::status_kind(status), crate::live::tasks::StatusKind::Done | crate::live::tasks::StatusKind::Cancelled);
+                    out.push(TaskRef { block_id: b.id, offset: pos, checked, status });
                 }
             }
             off += line.len();

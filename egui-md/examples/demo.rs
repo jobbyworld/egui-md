@@ -27,6 +27,26 @@ et un lien wiki [[Autre note#Section|vers une autre note]] (Cmd+clic pour les su
 - [ ] tâche à faire (clic sur la case)
 - [x] tâche faite
 
+### Tâches à la Obsidian
+
+Clic droit sur une case : son état. Cocher écrit la date de fin ; une tâche récurrente revient.
+
+[todo]
+
+- [/] Écrire le rapport ⏫ 🛫 2026-12-01 📅 2026-12-10 #travail 🆔 rapport
+- [ ] Envoyer le rapport ⛔ rapport #travail
+- [ ] Réunion d'équipe 🔁 every week on Monday, Thursday 📅 2026-12-15
+- [ ] Payer le loyer 🔁 every month on the last day 📅 2026-12-31
+- [ ] Appeler le garage 🔼 📅 2030-01-15
+- [ ] Arroser les plantes 🔁 every week ⏳ 2026-12-14
+- [?] Changer d'opérateur ? 🔽
+- [>] Ranger le grenier [due:: 2027-03-01]
+- [!] Renouveler le passeport
+- [-] Réserver le restaurant ❌ 2026-12-12
+- [x] Payer la facture ✅ 2026-12-09
+
+[done]
+
 > Une citation sur
 > deux lignes, avec *style*.
 
@@ -373,6 +393,7 @@ impl App {
         self.ed.set_plain_link_click(self.plain_click);
         self.ed.set_slash_menu(self.slash);
         self.ed.set_emoji_completion(self.emoji);
+        self.ed.set_task_tracking(true);
         self.ed.set_max_width(self.max_width);
         self.ed.set_align(self.align);
         self.ed.set_overflow(self.overflow);

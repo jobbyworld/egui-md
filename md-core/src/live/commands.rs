@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use super::syntax::{Marker, Structure};
+use super::tasks;
 use super::{Change, Doc, EditKind, Sel};
 
 pub fn prev_char(s: &str, p: usize) -> usize {
@@ -203,11 +204,70 @@ pub fn indent(d: &mut Doc, st: &Structure, out: bool, now: f64) -> bool {
     true
 }
 
-/// Coche / décoche la case dont le `[` est à l'octet `at` ; la sélection ne bouge pas.
-pub fn toggle_task(d: &mut Doc, at: usize, now: f64) {
-    let done = d.text.as_bytes().get(at + 1).is_some_and(|&b| b != b' ');
-    let sel = d.sel;
-    d.apply(vec![Change::new(at + 1..at + 2, if done { " " } else { "x" })], Some(sel), EditKind::Other, now);
+/// Coche / décoche la case dont le `[` est à l'octet `at` (faite ou annulée → à faire, sinon → faite) ;
+/// la sélection ne bouge pas. Avec `today`, suivi à la Obsidian Tasks (voir [`set_task_status`]).
+pub fn toggle_task(d: &mut Doc, at: usize, today: Option<&str>, now: f64) {
+    let Some(&c) = d.text.as_bytes().get(at + 1) else { return };
+    set_task_status(d, at, tasks::next_on_click(c as char), today, now);
+}
+
+/// Met la case dont le `[` est à l'octet `at` dans l'état `status`. Avec `today` (`AAAA-MM-JJ`) : la tâche
+/// faite reçoit `✅ today`, annulée `❌ today` (et les perd en quittant cet état) ; une tâche récurrente
+/// (`🔁 every week`…) qui devient faite laisse au-dessus d'elle sa prochaine occurrence.
+pub fn set_task_status(d: &mut Doc, at: usize, status: char, today: Option<&str>, now: f64) {
+    use tasks::{Field, StatusKind, status_kind};
+    if d.text.as_bytes().get(at) != Some(&b'[') || !d.text.is_char_boundary(at + 1) || !status.is_ascii() {
+        return;
+    }
+    let Some(old) = d.text[at + 1..].chars().next() else { return };
+    if old == status {
+        return;
+    }
+    let (ls, le) = (d.line_start(at), d.line_end(at));
+    let mut changes = vec![];
+    if let Some(today) = today {
+        let (ok, nk) = (status_kind(old), status_kind(status));
+        if nk == StatusKind::Done && ok != StatusKind::Done
+            && let Some(next) = tasks::next_occurrence(&d.text[ls..le], at - ls, today)
+        {
+            changes.push(Change::new(ls..ls, format!("{next}\n")));
+        }
+        changes.push(Change::new(at + 1..at + 1 + old.len_utf8(), status.to_string()));
+        let body = at + 3;
+        let line = &d.text[body..le];
+        // retire les dates de fin / d'annulation qui ne valent plus (avec l'espace qui les précède)
+        for m in tasks::parse_meta(line) {
+            let keep = (m.field == Field::Done && nk == StatusKind::Done && ok == StatusKind::Done)
+                || (m.field == Field::Cancelled && nk == StatusKind::Cancelled && ok == StatusKind::Cancelled);
+            if matches!(m.field, Field::Done | Field::Cancelled) && !keep {
+                let a = body + m.range.start;
+                let a = if d.text[..a].ends_with(' ') && a > body { a - 1 } else { a };
+                changes.push(Change::new(a..body + m.range.end, ""));
+            }
+        }
+        let stamp = match nk {
+            StatusKind::Done if ok != StatusKind::Done => Some(Field::Done),
+            StatusKind::Cancelled if ok != StatusKind::Cancelled => Some(Field::Cancelled),
+            _ => None,
+        };
+        if let Some(f) = stamp {
+            // avant une ancre de bloc finale ` ^id`, sinon en fin de ligne
+            let t = d.text[body..le].trim_end();
+            let mut end = body + t.len();
+            if let Some(k) = t.rfind(" ^")
+                && !t[k + 2..].is_empty()
+                && t[k + 2..].chars().all(|c| c.is_alphanumeric() || c == '-')
+            {
+                end = body + k;
+            }
+            let sp = if d.text[..end].ends_with(' ') || end == body { "" } else { " " };
+            changes.push(Change::new(end..end, format!("{sp}{} {today}", tasks::field_emoji(f))));
+        }
+    } else {
+        changes.push(Change::new(at + 1..at + 1 + old.len_utf8(), status.to_string()));
+    }
+    changes.sort_by_key(|c| (c.range.start, c.range.end));
+    d.apply(changes, None, EditKind::Other, now);
 }
 
 /// Entoure la sélection de `m` (ou retire `m` s'il l'entoure déjà) ; la sélection reste sur le même texte.
@@ -353,7 +413,27 @@ mod tests {
         toggle_wrap(&mut d, "**", 1.0);
         assert_eq!((d.text.as_str(), d.selected()), ("un mot", "mot"));
         let mut d = Doc::new("- [ ] a");
-        toggle_task(&mut d, 2, 0.0);
+        toggle_task(&mut d, 2, None, 0.0);
         assert_eq!(d.text, "- [x] a");
+    }
+
+    #[test]
+    fn task_states_done_dates_and_recurrence() {
+        let t = Some("2026-12-14");
+        let mut d = Doc::new("- [/] a 📅 2026-12-20 ^b1\n");
+        toggle_task(&mut d, 2, t, 0.0);
+        assert_eq!(d.text, "- [x] a 📅 2026-12-20 ✅ 2026-12-14 ^b1\n");
+        set_task_status(&mut d, 2, '-', t, 1.0);
+        assert_eq!(d.text, "- [-] a 📅 2026-12-20 ❌ 2026-12-14 ^b1\n");
+        toggle_task(&mut d, 2, t, 2.0);
+        assert_eq!(d.text, "- [ ] a 📅 2026-12-20 ^b1\n");
+        set_task_status(&mut d, 2, '?', None, 3.0);
+        assert_eq!(d.text, "- [?] a 📅 2026-12-20 ^b1\n");
+        // récurrence : la prochaine occurrence au-dessus
+        let mut d = Doc::new("x\n  - [ ] b 🔁 every day 📅 2026-12-14");
+        toggle_task(&mut d, 6, t, 0.0);
+        assert_eq!(d.text, "x\n  - [ ] b 🔁 every day 📅 2026-12-15\n  - [x] b 🔁 every day 📅 2026-12-14 ✅ 2026-12-14");
+        d.undo();
+        assert_eq!(d.text, "x\n  - [ ] b 🔁 every day 📅 2026-12-14");
     }
 }

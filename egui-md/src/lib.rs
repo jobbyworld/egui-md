@@ -136,6 +136,10 @@ pub trait WikiHost {
     fn suggest(&self, _query: &str) -> Vec<String> {
         Vec::new()
     }
+    /// Personnes proposées pendant la saisie de `@requête` (en plus de celles déjà mentionnées dans le texte).
+    fn suggest_mentions(&self, _query: &str) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Donne le Markdown d'une note à partir de son nom (`![[nom]]`).

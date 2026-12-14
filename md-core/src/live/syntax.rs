@@ -25,8 +25,8 @@ pub struct ListPrefix {
     /// octets (relatifs à la ligne) : début de l'indentation, fin du marqueur + espace
     pub start: usize,
     pub marker: Marker,
-    /// position relative du `[` d'une tâche et état
-    pub task: Option<(usize, bool)>,
+    /// position relative du `[` d'une tâche et caractère d'état (` `, `x`, `/`, `-`, `>`… voir `tasks`)
+    pub task: Option<(usize, char)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -112,8 +112,8 @@ pub fn classify(line: &str) -> LineCls {
         let mut task = None;
         let after = &line[end..];
         let ab = after.as_bytes();
-        if ab.len() >= 3 && ab[0] == b'[' && ab[2] == b']' && matches!(ab[1], b' ' | b'x' | b'X') && (ab.len() == 3 || ab[3] == b' ') {
-            task = Some((end, ab[1] != b' '));
+        if ab.len() >= 3 && ab[0] == b'[' && ab[2] == b']' && super::tasks::is_status_char(ab[1]) && (ab.len() == 3 || ab[3] == b' ') {
+            task = Some((end, ab[1] as char));
             end += if ab.len() > 3 { 4 } else { 3 };
         }
         c.list = Some(ListPrefix { indent: cols, start: i, marker: m, task });
@@ -310,6 +310,49 @@ pub enum WidgetKind {
     /// `[TOC]`, `[[_TOC_]]`, `[[toc]]` ou `<!-- toc -->` seul sur sa ligne : table des matières générée.
     /// Options après le mot `toc` (voir [`parse_toc_line`]) : `[TOC niveaux=2 local]`.
     Toc(TocOptions),
+    /// `[todo]` / `[done]` seul sur sa ligne : les tâches du document qui restent à faire, ou faites (et annulées).
+    /// Options : `[todo local #urgent]` (voir [`parse_tasks_line`]).
+    Tasks(TaskBlockOptions),
+    /// `[mention]` seul sur sa ligne : les mentions du document groupées par personne.
+    /// Options : `[mention local @joachim todo]` (voir [`parse_mention_line`]).
+    Mentions(MentionBlockOptions),
+}
+
+/// Quelles mentions retient un bloc `[mention]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MentionScope {
+    #[default]
+    All,
+    /// seulement dans des tâches
+    Tasks,
+    /// dans des tâches à faire ou en cours
+    Todo,
+    /// dans des tâches faites ou annulées
+    Done,
+}
+
+/// Réglages d'un bloc `[mention]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MentionBlockOptions {
+    pub local: bool,
+    /// lignes qui portent toutes ces étiquettes
+    pub tags: Vec<String>,
+    /// seulement ces personnes (en minuscules)
+    pub people: Vec<String>,
+    pub scope: MentionScope,
+}
+
+/// Réglages d'un bloc `[todo]` / `[done]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskBlockOptions {
+    /// `[done]` : faites et annulées ; `[todo]` : à faire et en cours
+    pub done: bool,
+    /// seulement les tâches de la section où est le bloc
+    pub local: bool,
+    /// seulement les tâches qui portent toutes ces étiquettes (sans `#`, en minuscules)
+    pub tags: Vec<String>,
+    /// seulement les tâches qui mentionnent toutes ces personnes (`@nom`, `@[nom composé]`, en minuscules)
+    pub people: Vec<String>,
 }
 
 /// Réglages d'un bloc `[TOC]`.
@@ -523,6 +566,10 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
                 let t = lt.trim();
                 if let Some(o) = parse_toc_line(t) {
                     out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: WidgetKind::Toc(o) });
+                } else if let Some(o) = parse_tasks_line(t) {
+                    out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: WidgetKind::Tasks(o) });
+                } else if let Some(o) = parse_mention_line(t) {
+                    out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: WidgetKind::Mentions(o) });
                 } else if let Some(k) = parse_image_line(t).or_else(|| parse_embed_line(t)) {
                     out.push(Widget { lines: i..i + 1, range: span(i, i + 1), kind: k });
                 } else if t.starts_with('|') && i + 1 < lines.len() && is_table_sep(&text[lines[i + 1].start..lines[i + 1].end]) {
@@ -591,6 +638,92 @@ pub fn parse_toc_line(t: &str) -> Option<TocOptions> {
         }
     }
     Some(o)
+}
+
+/// Bloc de tâches seul sur sa ligne : `[todo]` (à faire et en cours) ou `[done]` (faites et annulées), aussi en
+/// `[[todo]]` ou `<!-- todo -->` (casse libre). Options séparées par des espaces : `local` (ou `chapitre`) — les
+/// tâches de la section du bloc —, `#tag` — celles qui portent l'étiquette —, `@nom` ou `@[nom composé]` — celles
+/// qui mentionnent la personne (toutes requises si plusieurs). `[todo local #urgent @[Jean Dupont]]`.
+/// Une option inconnue : pas un bloc de tâches.
+pub fn parse_tasks_line(t: &str) -> Option<TaskBlockOptions> {
+    let (first, f) = parse_block_line(t)?;
+    let done = match first.as_str() {
+        "todo" => false,
+        "done" => true,
+        _ => return None,
+    };
+    if !f.rest.is_empty() {
+        return None;
+    }
+    Some(TaskBlockOptions { done, local: f.local, tags: f.tags, people: f.people })
+}
+
+/// Bloc de mentions seul sur sa ligne : `[mention]` (ou `[mentions]`, `[[mention]]`, `<!-- mention -->`, casse
+/// libre) — les mentions du document groupées par personne. Options : `local`, `#tag`, `@nom` / `@[nom composé]`
+/// (comme `[todo]`), et `tâches` (seulement dans des tâches), `todo` (tâches ouvertes), `done` (faites ou annulées).
+/// `[mention @joachim todo]`. Une option inconnue : pas un bloc de mentions.
+pub fn parse_mention_line(t: &str) -> Option<MentionBlockOptions> {
+    let (first, f) = parse_block_line(t)?;
+    if !matches!(first.as_str(), "mention" | "mentions") {
+        return None;
+    }
+    let mut scope = MentionScope::All;
+    for w in &f.rest {
+        scope = match w.as_str() {
+            "tâches" | "taches" | "tasks" => MentionScope::Tasks,
+            "todo" => MentionScope::Todo,
+            "done" => MentionScope::Done,
+            _ => return None,
+        };
+    }
+    Some(MentionBlockOptions { local: f.local, tags: f.tags, people: f.people, scope })
+}
+
+/// Options communes des blocs `[todo]` / `[mention]` ; `rest` : les autres mots.
+#[derive(Default)]
+struct BlockFilter {
+    local: bool,
+    tags: Vec<String>,
+    people: Vec<String>,
+    rest: Vec<String>,
+}
+
+/// `[mot options…]`, `[[…]]` ou `<!-- … -->` : le premier mot et les options (en minuscules ; `@[…]` est un seul mot).
+fn parse_block_line(t: &str) -> Option<(String, BlockFilter)> {
+    let t = t.trim().to_lowercase();
+    let inner = if let Some(r) = t.strip_prefix("<!--").and_then(|r| r.strip_suffix("-->")) {
+        r
+    } else if let Some(r) = t.strip_prefix("[[").and_then(|r| r.strip_suffix("]]")) {
+        r
+    } else {
+        t.strip_prefix('[').and_then(|r| r.strip_suffix(']'))?
+    };
+    let mut ws = vec![];
+    let mut rest = inner.trim_start();
+    while !rest.is_empty() {
+        let n = if rest.starts_with("@[") { rest.find(']').map(|k| k + 1)? } else { rest.find(char::is_whitespace).unwrap_or(rest.len()) };
+        ws.push(&rest[..n]);
+        rest = rest[n..].trim_start();
+    }
+    let mut words = ws.into_iter();
+    let first = words.next()?.to_string();
+    let mut f = BlockFilter::default();
+    for w in words {
+        match w {
+            "local" | "chapitre" => f.local = true,
+            _ if w.len() > 1 && w.starts_with('#') => f.tags.push(w[1..].to_string()),
+            _ if w.starts_with("@[") => {
+                let name = w[2..w.len() - 1].split(':').next().unwrap_or("").trim();
+                if name.is_empty() {
+                    return None;
+                }
+                f.people.push(name.to_string());
+            }
+            _ if w.len() > 1 && w.starts_with('@') => f.people.push(w[1..].to_string()),
+            _ => f.rest.push(w.to_string()),
+        }
+    }
+    Some((first, f))
 }
 
 /// `![alt](src)` / `![alt|400](src)` / `![alt|800x400](src)` occupant toute la ligne.
@@ -666,6 +799,8 @@ pub const LINK: u8 = 16;
 pub const WIKI: u8 = 32;
 /// surlignage `==texte==`
 pub const MARK: u8 = 64;
+/// mention `@nom` / `@[nom composé]` (destination : le nom)
+pub const MENTION: u8 = 128;
 
 /// Élément inline : plage, style, délimiteurs à masquer (offsets relatifs à l'unité analysée),
 /// destination des liens (cible brute d'un lien wiki : `note#section`).
@@ -735,8 +870,93 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
         }
     }
     bare_urls(text, &mut out);
+    for (r, name) in mentions(text) {
+        // pas dans un lien, un lien wiki ou du code
+        if out.iter().any(|s| s.style & (LINK | WIKI | CODE) != 0 && s.range.start < r.end && r.start < s.range.end) {
+            continue;
+        }
+        let marks = if text[r.clone()].starts_with("@[") { vec![r.start + 1..r.start + 2, r.end - 1..r.end] } else { vec![] };
+        out.push(Span { range: r, style: MENTION, marks, url: Some(name) });
+    }
     out.sort_by_key(|s| s.range.start);
     out
+}
+
+/// Caractère d'un nom de mention simple (`@jean-luc.martin`).
+fn mention_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.')
+}
+
+/// Mentions candidates d'un fragment (sans tenir compte du code ni des liens : voir [`inline_spans`]) :
+/// - `@nom` : une lettre puis lettres, chiffres, `_`, `-`, `.` (sans `.` ni `-` final) ;
+/// - `@[nom composé]` : tout jusqu'au `]` sur la ligne, sauf `[` ; pas suivi de `(`, `[` ni `:` (lien Markdown) ;
+/// - `@[nom : action]` : une personne et ce qu'elle doit faire (le nom est avant le premier `:`).
+///
+/// Le `@` doit ouvrir le mot (début, espace, `(`, guillemet, `*`, `_`, `~`) : `nom@domaine.fr` n'est pas une mention.
+pub fn mentions(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out = vec![];
+    for (a, _) in text.match_indices('@') {
+        let prev = text[..a].chars().next_back();
+        if !prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '«' | '“' | '‘' | '*' | '_' | '~')) {
+            continue;
+        }
+        let rest = &text[a + 1..];
+        if let Some(inner) = rest.strip_prefix('[') {
+            let Some(close) = inner.find([']', '\n', '[']) else { continue };
+            if inner.as_bytes()[close] != b']' {
+                continue;
+            }
+            let m = split_mention(&inner[..close]);
+            let after = inner[close + 1..].chars().next();
+            if m.name.is_empty() || m.name.chars().count() > 80 || matches!(after, Some('(' | '[' | ':')) {
+                continue;
+            }
+            out.push((a..a + 2 + close + 1, m.name));
+        } else {
+            if !rest.chars().next().is_some_and(char::is_alphabetic) {
+                continue;
+            }
+            let n = rest.find(|c: char| !mention_char(c)).unwrap_or(rest.len());
+            let name = rest[..n].trim_end_matches(['.', '-']);
+            out.push((a..a + 1 + name.len(), name.to_string()));
+        }
+    }
+    out
+}
+
+/// Une mention : la personne et, pour `@[nom : action]`, ce qu'elle doit faire.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Mention {
+    pub name: String,
+    pub action: Option<String>,
+}
+
+/// `nom : action` → nom et action (sans espaces autour) ; sans `:`, le tout est le nom.
+fn split_mention(inner: &str) -> Mention {
+    match inner.split_once(':') {
+        Some((n, a)) => Mention { name: n.trim().to_string(), action: Some(a.trim().to_string()).filter(|a| !a.is_empty()) },
+        None => Mention { name: inner.trim().to_string(), action: None },
+    }
+}
+
+/// Mentions d'un fragment (hors code et liens), dans l'ordre.
+pub fn mentions_in(text: &str) -> Vec<Mention> {
+    let mut v: Vec<_> = inline_spans(text).into_iter().filter(|s| s.style == MENTION).collect();
+    v.sort_by_key(|s| s.range.start);
+    v.into_iter()
+        .map(|s| {
+            let raw = &text[s.range.clone()];
+            match raw.strip_prefix("@[").and_then(|r| r.strip_suffix(']')) {
+                Some(inner) => split_mention(inner),
+                None => Mention { name: raw[1..].to_string(), action: None },
+            }
+        })
+        .collect()
+}
+
+/// Noms mentionnés dans un fragment (hors code et liens), dans l'ordre.
+pub fn mention_names(text: &str) -> Vec<String> {
+    mentions_in(text).into_iter().map(|m| m.name).collect()
 }
 
 /// Adresses nues `http(s)://…` hors liens, liens wiki et code : liens cliquables.
@@ -862,12 +1082,29 @@ mod tests {
         assert_eq!(parse_toc_line("[TOC niveaux=0]"), None);
         assert_eq!(parse_toc_line("[TOC local=peut-être]"), None);
         assert_eq!(parse_toc_line("[tocs]"), None);
+        let tb = |done, local, tags: &[&str]| Some(TaskBlockOptions { done, local, tags: tags.iter().map(|s| s.to_string()).collect(), people: vec![] });
+        assert_eq!(parse_tasks_line("[todo @joachim @[Jean Dupont]]").unwrap().people, vec!["joachim", "jean dupont"]);
+        assert_eq!(parse_tasks_line("[todo]"), tb(false, false, &[]));
+        assert_eq!(parse_tasks_line("[DONE]"), tb(true, false, &[]));
+        assert_eq!(parse_tasks_line("<!-- todo local #Urgent -->"), tb(false, true, &["urgent"]));
+        assert_eq!(parse_tasks_line("[[done #a #b/c]]"), tb(true, false, &["a", "b/c"]));
+        assert_eq!(parse_tasks_line("[todo bientôt]"), None);
+        let m = parse_mention_line("[Mention local #projet @[Jean Dupont] todo]").unwrap();
+        assert_eq!((m.local, m.tags, m.people, m.scope), (true, vec!["projet".to_string()], vec!["jean dupont".to_string()], MentionScope::Todo));
+        assert_eq!(parse_mention_line("<!-- mentions -->").unwrap().scope, MentionScope::All);
+        assert_eq!(parse_mention_line("[mention bientôt]"), None);
+        assert_eq!(parse_mention_line("[todo]"), None);
+        assert_eq!(parse_tasks_line("[todos]"), None);
+        let st = Structure::new("# A\n\n[todo]\n\n- [ ] x\n");
+        assert!(st.widgets.iter().any(|w| matches!(w.kind, WidgetKind::Tasks(_))));
     }
 
     #[test]
     fn classify_prefixes() {
         let c = classify("- [x] fait");
-        assert_eq!(c.list.as_ref().unwrap().task, Some((2, true)));
+        assert_eq!(c.list.as_ref().unwrap().task, Some((2, 'x')));
+        assert_eq!(classify("- [/] en cours").list.unwrap().task, Some((2, '/')));
+        assert_eq!(classify("- [ab] non").list.unwrap().task, None);
         assert_eq!(c.content, 6);
         let c = classify("> > 12. item");
         assert_eq!((c.quote, c.quote_end), (2, 4));
@@ -955,6 +1192,24 @@ mod tests {
         assert_eq!(st3.lines[5].kind, LineKind::Rule);
         // une image au milieu d'un texte n'est pas un bloc
         assert!(Structure::new("voir ![a](b.png) ici").widgets.is_empty());
+    }
+
+    #[test]
+    fn mentions_and_what_they_are_not() {
+        let names = |t: &str| mention_names(t);
+        assert_eq!(names("Voir @joachim et @[Jean Dupont]."), vec!["joachim", "Jean Dupont"]);
+        assert_eq!(names("(@léa) **@jean-luc.martin**"), vec!["léa", "jean-luc.martin"]);
+        // ni adresse, ni code, ni lien, ni décorateur collé, ni chiffre, ni `\@`
+        assert!(names("mail joachim@gmail.com, `@code`, [@cite](u), x@y, @2pm, \\@non, @ seul").is_empty());
+        // `@[…](…)` est un lien précédé d'un @ ; `@[[note]]` un lien wiki
+        assert!(names("@[texte](https://x.y) @[[note]] @[ref]: z").is_empty());
+        let m = mentions_in("@[Jean Dupont : relire le chapitre 2] puis @[léa:valider] et @[Paul :]");
+        let pairs: Vec<_> = m.iter().map(|m| (m.name.as_str(), m.action.as_deref())).collect();
+        assert_eq!(pairs, vec![("Jean Dupont", Some("relire le chapitre 2")), ("léa", Some("valider")), ("Paul", None)]);
+        assert!(mention_names("@[ : sans nom]").is_empty());
+        let sp = inline_spans("à @[Jean Dupont] !");
+        let m = sp.iter().find(|s| s.style == MENTION).unwrap();
+        assert_eq!(m.marks, vec![4..5, 16..17]);
     }
 
     #[test]
