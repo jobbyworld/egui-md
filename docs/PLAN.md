@@ -81,6 +81,20 @@ Outil : `cargo run -p egui-md-pdf --example md2pdf -- note.md [--sommaire] [--co
 Reste : finder-rs à passer sur ce crate (et retirer son `markdown_pdf.rs`) ; un bloc haut (grand tableau, bloc `[todo]`)
 est coupé entre deux pages au lieu d'être découpé par ligne ; pas de saut de page forcé (`---` de page, `\newpage`).
 
+## Application `egui-md-app` (EN COURS, 2026-12-15)
+
+Éditeur Markdown sur egui-md, interface simple à la Typora : document centré sous un en-tête (menu ☰, nom du document et
+« modifié » au centre, bouton PDF) ; barre de mise en forme flottante en bas (type de bloc ▾ — titres ⌘1…⌘6, paragraphe
+⌘0, tableau, code, maths, Mermaid, alerte ▸, sommaire, blocs [todo] / [done] / [mention] avec fenêtre de réglage (aussi depuis le menu « / ») — liste, portée, étiquettes et personnes du document —, séparateur ; gras, italique, code, lien ; image, citation,
+listes ▾ ; … — copier, coller, copier / coller comme ▸, supprimer formatage, surligner, barrer, supprimer le bloc,
+masquer la barre ⌘\). Menu ☰ : nouveau, ouvrir, récents, enregistrer (sous), exporter en PDF (fenêtre d'options :
+format, orientation, apparence, page de garde, table des matières, numéros ; rendu dans un thread), affichage (thème,
+largeur, source ⌘/, numéros des titres, sommaire flottant, barre). « Enregistrer les modifications ? » avant de quitter
+ou d'ouvrir ; dépôt d'un fichier sur la fenêtre ; réglages et récents gardés (eframe). Les commandes viennent de la
+bibliothèque : `MarkdownEditor::run(Command)`, `block_kind()`, `md_core::live::blocks` (testés).
+Reste : barre de menus native macOS (`muda`), paquet `.app` / icône, palette de commandes ⌘K, recherche dans le menu,
+plusieurs onglets ou fenêtres, barre flottante sur la sélection.
+
 ## Idées pour plus tard
 
 - **TOC éditable** : renommer un titre directement dans la table des matières (le texte du titre est modifié dans le document), éventuellement réorganiser/promouvoir/rétrograder les sections par glisser-déposer.
@@ -90,7 +104,12 @@ est coupé entre deux pages au lieu d'être découpé par ligne ; pas de saut de
   - Syntaxe à la Obsidian (LIVRÉ 2026-12-14, `md_core::live::tasks`) : états `[ ]` `[/]` `[x]` `[-]` `[>]` `[<]` `[?]` `[!]` `[*]` (et tout caractère ASCII), chacun avec sa case ; clic droit sur la case → menu des états ; métadonnées en émojis (📅 ⏳ 🛫 ➕ ✅ ❌, 🔺 ⏫ 🔼 🔽 ⏬, 🔁, 🆔, ⛔) ou champs Dataview (`[due:: …]`, `(priority:: high)`) affichées en pastilles (échéance rouge si dépassée, orange le jour même, priorités en couleur) ; tâches faites et annulées barrées. `set_task_tracking(true)` : cocher écrit `✅ date`, annuler `❌ date` (retirées en décochant, avant une ancre ` ^id`), et une tâche `🔁 every …` cochée (`every [N] days`, `every weekday`, `every [N] weeks on Monday, Friday`, `every Tuesday`, `every [N] months on the 15th / on the last`, `every [N] years`, suivis ou non de `when done`) laisse sa prochaine occurrence au-dessus (dates avancées). `tasks()` (ligne, case, état, texte, métadonnées, tags) et `set_task_status()` pour l'hôte ; `set_today()` (date du système en UTC par défaut, aucune en WASM).
   - Dépendances (LIVRÉ 2026-12-14) : `⛔ a,b` renvoie aux tâches `🆔 a`, `🆔 b` ; tant que l'une est ouverte, la pastille ⛔ est rouge et `Task::blocked_by` la nomme.
   - Reste : récurrences rares (`every 2nd Tuesday`, `every January on the 1st`) ; tri des blocs (par échéance, priorité).
-  - **À FAIRE : dates « humaines », comme finder-rs** (demandé 2026-12-14). Aujourd'hui une date de tâche ne se lit qu'en `AAAA-MM-JJ`. Deux sens, sur le modèle de `finder-dates` de finder-rs :
+  - **Saisie d'une tâche sans syntaxe** (LIVRÉ 2026-12-15) :
+    - `md_core::live::dates` : les dates dites en français (« demain », « vendredi », « lundi prochain », « dans 2 semaines », « fin mars », « 12/03 », « 15 avril 2027 », quelques mots anglais), mêmes règles que `finder-dates`, sans chrono ; `human_day` pour les montrer ; `date_suggestions`.
+    - `md_core::live::taskdraft` : `TaskDraft` relit une ligne de tâche et la réécrit dans l'ordre de l'extension Tasks (texte, 🆔, ⛔, priorité, 🔁, ➕, 🛫, ⏳, 📅, ❌, ✅, ancre) sans perdre le reste ; `set_task` (remplace la tâche du caret ou l'insère), `set_task_at` (une autre ligne, le caret ne bouge pas) ; `Repeat` : la récurrence en champs (`to_rule` en anglais pour Obsidian, `describe` en français) ; `new_id`.
+    - egui-md : `Command::SetTask` / `SetTaskAt`, `MarkdownEditor::task()`, `Output::request` (`Request::Task { draft, field }`, `Request::ListBlock`) ; `set_task_editor(true)` rend les pastilles cliquables (la fenêtre de l'hôte sur ce champ), ajoute « Modifier la tâche… » au clic droit d'une case et « Tâche… » au menu `/`. Dans une ligne de tâche, `/mot` propose les champs (📅, ⏳, 🛫, 🔁, priorités, 🆔, ⛔, ➕), puis après 📅 / ⏳ / 🛫 / ➕ des dates (écrites `AAAA-MM-JJ`), après 🔁 des règles, après ⛔ les identifiants des tâches ouvertes.
+    - egui-md-app : la fenêtre « Tâche » (texte, état, priorité, dates en mots ou au calendrier, récurrence, dépendances choisies parmi les tâches — leur 🆔 est écrit s'il manque —, identifiant, aperçu), ⇧⌘T ou menu des listes ; compacte quand elle vient d'une pastille.
+  - **À FAIRE : dates « humaines » à l'affichage** (la saisie est livrée ci-dessus) (demandé 2026-12-14). Aujourd'hui une date de tâche ne se lit qu'en `AAAA-MM-JJ`. Deux sens, sur le modèle de `finder-dates` de finder-rs :
     - *l'affichage* (`human_date::human_day`) : la pastille 📅 dit « Aujourd'hui », « Demain », « Hier », « vendredi prochain », « lundi dernier », « 12 mars », « 12 mars 2025 » (le texte garde `AAAA-MM-JJ`, la forme brute revient sous le caret, comme les crochets des mentions) ; idem dans les blocs `[todo]` / `[mention]` ;
     - *la saisie* (`date_input::parse_date`) : `📅 demain`, `📅 lundi prochain`, `📅 dans 3 jours`, `📅 fin mars`, `📅 12/03` sont compris et réécrits en `AAAA-MM-JJ` (à la validation de la ligne, ou par une complétion après l'émoji), pour rester lisibles par Obsidian.
     - À décider : copier ces fonctions dans md-core (sans chrono : `days_from_civil` existe déjà) ou un trait hôte (`WikiHost::parse_date` / `format_date`) que finder-rs remplirait avec `finder-dates` ; la langue (français seul, ou les mots en table).

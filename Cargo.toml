@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["md-core", "egui-md", "egui-md-pdf", "demo-web"]
+members = ["md-core", "egui-md", "egui-md-pdf", "egui-md-app", "demo-web"]
 exclude = ["spike", "ref"]
 
 # craft-pdf (egui-md-pdf) écrit avec krilla, patché dans le même dépôt (son README ; même rev que finder-rs)

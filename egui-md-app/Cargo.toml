@@ -1,0 +1,20 @@
+[package]
+name = "egui-md-app"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Éditeur Markdown WYSIWYG sur egui-md : fichiers, barre de mise en forme flottante, export PDF"
+
+[[bin]]
+name = "egui-md-app"
+path = "src/main.rs"
+
+[dependencies]
+egui-md = { path = "../egui-md" }
+egui-md-pdf = { path = "../egui-md-pdf" }
+eframe = { version = "0.38", features = ["persistence"] }
+egui_extras = { version = "0.38", default-features = false, features = ["file", "image", "svg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+rfd = "0.18"
+arboard = "3"
