@@ -1,0 +1,21 @@
+[package]
+name = "egui-md-pdf"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Export PDF d'egui-md : le document dessiné par egui-md hors écran, découpé en pages et écrit avec craft-pdf"
+
+[features]
+default = ["mermaid", "syntect"]
+mermaid = ["egui-md/mermaid"]
+syntect = ["egui-md/syntect"]
+
+[dependencies]
+egui-md = { path = "../egui-md", default-features = false, features = ["svg-text", "emoji"] }
+egui = "0.38"
+egui_extras = { version = "0.38", default-features = false, features = ["file", "image", "svg"] }
+egui_system_font_provider = "0.38"
+craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "aea7aebc8199a695013224dba3f71f5ca8d9734c", default-features = false, features = ["write"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+ttf-parser = "0.25"
+harfrust = "0.15"

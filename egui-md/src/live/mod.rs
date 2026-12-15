@@ -941,6 +941,12 @@ impl MarkdownEditor {
     fn show_static_inner(&mut self, ui: &mut Ui) -> StaticLayout {
         #[cfg(feature = "svg-text")]
         crate::svgtext::install(ui.ctx());
+        // la date du jour (échéances dépassées), comme `show`
+        let today = self.today();
+        if self.opts.today.as_deref() != today.as_deref() {
+            self.opts.today = today.map(Rc::from);
+            self.lay = None;
+        }
         let th = Theme::from_ui(ui);
         // colonne de contenu (comme `show`), sans marge : les numéros de titres sont dans le texte
         let avail = ui.available_width();
@@ -981,7 +987,7 @@ impl MarkdownEditor {
                 // texte affiché, sans numéro ni syntaxe masquée
                 let b = lay.built(i);
                 let text: String = b.segs.iter().filter(|s| s.shown).map(|s| &lay.text[s.src.clone()]).collect();
-                out.headings.push(StaticHeading { level, text: text.trim().to_string(), y: o.y - rect.min.y });
+                out.headings.push(StaticHeading { level, text: text.trim().to_string(), y: o.y - rect.min.y, height: lay.views[i].h });
             }
             // les liens des cellules d'une table (rectangles de la table affichée)
             if let Role::WidgetTop(k) = lay.views[i].role {

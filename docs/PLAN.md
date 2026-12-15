@@ -68,10 +68,18 @@ Reste (phase 4/5) : sélection de cellules multiples, glisser-déposer de lignes
 
 - `set_embed_host(impl EmbedHost)` : `handles(ext)` + `show(ui, &EmbedCtx)` ; contexte = cible (variables substituées), extension, section, fichier du document (`set_document_path`), chemin résolu, frontmatter, variables, lecture seule, largeur, id stable. Pour `.vues` (Finder/pyegui), `.base` (Obsidian)…
 
-## Export PDF (point d'entrée LIVRÉ, crate à écrire)
+## Export PDF (LIVRÉ 2026-12-15, crate `egui-md-pdf`)
 
-`MarkdownEditor::show_static` (lecture seule, non virtualisé, positions des titres et liens) est livré et testé.
-Reste : le crate séparé `/Volumes/ImacData/Github/egui-extension/egui-md-pdf` (voir son CLAUDE.md) — rendu hors écran, découpe en pages, craft-pdf, signets/TOC/liens, CLI.
+`egui_md_pdf::build(&mut MarkdownEditor, &Options) -> Pdf` (ou `markdown_to_pdf(texte, dossier, &Options)`) : le document
+dessiné par `show_static` hors écran, découpé en pages entre deux lignes (un titre ne reste jamais seul en bas de page),
+écrit avec le writer de craft-pdf. Couverture, table des matières avec numéros de page et liens, signets, en-tête et pied
+de page (`{title}`, `{page}`, `{pages}`), thèmes clair / sombre / impression, formats A3 A4 A5 Letter Legal et paysage ;
+liens externes et `#Titre` internes. Les émojis et écritures absentes des polices d'egui viennent du fournisseur de
+polices du système (`egui_system_font_provider`), embarqué dans le PDF. Repris de l'export de finder-rs
+(`finder-text/src/markdown_pdf.rs`, sur `egui_commonmark`) ; `StaticHeading::height` ajouté pour les sauts de page.
+Outil : `cargo run -p egui-md-pdf --example md2pdf -- note.md [--sommaire] [--couverture] [--theme dark] [--page a5]`.
+Reste : finder-rs à passer sur ce crate (et retirer son `markdown_pdf.rs`) ; un bloc haut (grand tableau, bloc `[todo]`)
+est coupé entre deux pages au lieu d'être découpé par ligne ; pas de saut de page forcé (`---` de page, `\newpage`).
 
 ## Idées pour plus tard
 

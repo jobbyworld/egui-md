@@ -38,6 +38,8 @@ pub struct StaticHeading {
     pub level: u8,
     pub text: String,
     pub y: f32,
+    /// hauteur du texte du titre (toutes ses lignes), sans l'espace qui le suit
+    pub height: f32,
 }
 
 /// Lien positionné par [`MarkdownEditor::show_static`].

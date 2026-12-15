@@ -9,6 +9,8 @@ et inclusions tant que le caret n'y est pas.
   changements inverses, structure du document, commandes d'édition. Le fichier enregistré est **exactement** le
   texte édité (aucun reformatage, diffs git propres).
 - `egui-md` : le widget `MarkdownEditor`.
+- `egui-md-pdf` : l'export PDF — le rendu de l'éditeur hors écran, en pages, avec couverture, table des matières,
+  signets et liens (`egui_md_pdf::build`, ou `cargo run -p egui-md-pdf --example md2pdf -- note.md --sommaire`).
 
 ## Utilisation
 
