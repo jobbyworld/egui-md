@@ -613,7 +613,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let path = std::env::args().nth(1).map(PathBuf::from);
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1000.0, 760.0]).with_min_inner_size([480.0, 360.0]).with_title("Markdown");
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1000.0, 760.0]).with_min_inner_size([480.0, 360.0]).with_title("Markdown").with_app_id("egui-md-app");
     if cfg!(target_os = "macos") {
         // le contenu passe sous la barre de titre ; les boutons de la fenêtre restent
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
