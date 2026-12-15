@@ -339,8 +339,11 @@ impl MarkdownEditor {
     /// au menu `/` l'ouvrent en entier ; un bloc `[todo]` / `[done]` / `[mention]` choisi au menu `/` ouvre ses réglages.
     /// Ce qu'elles écrivent arrive dans [`Output::changed`]. Voir aussi [`Self::open_task_dialog`].
     pub fn set_task_editor(&mut self, on: bool) {
-        self.opts.task_editor = on;
-        self.lay = None;
+        // appelée à chaque rendu par un hôte : la mise en page n'est refaite que si l'option change
+        if self.opts.task_editor != on {
+            self.opts.task_editor = on;
+            self.lay = None;
+        }
     }
 
     pub fn set_slash_menu(&mut self, on: bool) {
