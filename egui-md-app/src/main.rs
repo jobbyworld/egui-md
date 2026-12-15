@@ -554,7 +554,7 @@ impl eframe::App for App {
         }
 
         if self.export_open {
-            match export::dialog(&ctx, &mut self.export) {
+            match export::dialog(&ctx, &mut self.export, self.ed.text(), self.path.as_deref().and_then(|p| p.file_stem()).and_then(|s| s.to_str())) {
                 Some(true) => {
                     self.export_open = false;
                     self.start_export(&ctx);

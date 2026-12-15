@@ -67,6 +67,8 @@ pub struct Opts {
     pub today: Option<Rc<str>>,
     /// pastilles de tâche cliquables (l'hôte ouvre une fenêtre de saisie)
     pub task_editor: bool,
+    /// couleur des titres (sinon celle du texte fort)
+    pub heading_color: Option<Color32>,
 }
 
 /// Rôle d'une ligne vis-à-vis des blocs widgets.
@@ -694,7 +696,7 @@ impl Layout {
         let mono = l.is_code() || self.opts.source;
         let color = match (&l.kind, callout) {
             (_, Some((c, _))) => c,
-            (LineKind::Heading(_), _) => th.strong,
+            (LineKind::Heading(_), _) => self.opts.heading_color.unwrap_or(th.strong),
             _ => th.text,
         };
         let task_done = task.is_some_and(|c| {

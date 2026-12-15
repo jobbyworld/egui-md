@@ -77,6 +77,18 @@ de page (`{title}`, `{page}`, `{pages}`), thèmes clair / sombre / impression, f
 liens externes et `#Titre` internes. Les émojis et écritures absentes des polices d'egui viennent du fournisseur de
 polices du système (`egui_system_font_provider`), embarqué dans le PDF. Repris de l'export de finder-rs
 (`finder-text/src/markdown_pdf.rs`, sur `egui_commonmark`) ; `StaticHeading::height` ajouté pour les sauts de page.
+Personnalisation (2026-12-15) : `Theme::{accent, heading, link}` (couleur principale, des titres via
+`MarkdownEditor::set_heading_color`, des liens), `Cover::{logo, logo_height}`, et dans les barres les variables
+`{chapter}` / `{section}` (le dernier titre commencé à la page), `{stem}`, `{author}`, `{date}` et toute clé du front
+matter (`{client}`) ; `preview_vars` + `fill_template` pour un aperçu. egui-md-app : onglet « Personnaliser » de la
+fenêtre d'export (couleurs, logo, six champs avec boutons de variables, aperçu de page), réglages gardés.
+À ARBITRER — quel titre montrer dans une barre ? Aujourd'hui `{chapter}` / `{section}` = le dernier titre de
+niveau 1 / 2 commencé avant la fin de la page. Options :
+1. garder la distinction chapitre / section (deux niveaux) ;
+2. le premier titre qui apparaît sur la page (vide si aucun) ;
+3. le titre en cours : celui qui s'applique en haut de la page, hérité de la page précédente (comme un en-tête de
+   livre) — un chapitre qui commence au milieu de la page ne s'affiche qu'à la suivante.
+Les variables pourraient coexister (`{chapter}`, `{first}`, `{current}`) ; à décider avant de figer les noms.
 Outil : `cargo run -p egui-md-pdf --example md2pdf -- note.md [--sommaire] [--couverture] [--theme dark] [--page a5]`.
 Reste : finder-rs à passer sur ce crate (et retirer son `markdown_pdf.rs`) ; un bloc haut (grand tableau, bloc `[todo]`)
 est coupé entre deux pages au lieu d'être découpé par ligne ; pas de saut de page forcé (`---` de page, `\newpage`).

@@ -527,6 +527,19 @@ impl MarkdownEditor {
         self.base_dir = Some(dir.into());
     }
 
+    /// Le chemin du document donné par [`Self::set_document_path`].
+    pub fn document_path(&self) -> Option<&std::path::Path> {
+        self.document_path.as_deref()
+    }
+
+    /// Couleur des titres (`None` : celle du texte fort du thème).
+    pub fn set_heading_color(&mut self, color: Option<Color32>) {
+        if self.opts.heading_color != color {
+            self.opts.heading_color = color;
+            self.lay = None;
+        }
+    }
+
     /// Fichier du document : sert de dossier de base et est transmis aux inclusions de l'hôte.
     pub fn set_document_path(&mut self, path: impl Into<std::path::PathBuf>) {
         let p = path.into();

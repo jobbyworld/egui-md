@@ -99,17 +99,23 @@ pub struct Theme {
     pub background: Option<Color32>,
     /// texte noir, sans teinte : pour une imprimante
     pub print: bool,
+    /// couleur principale : cases cochées, mentions, filet de la couverture (sinon celle du thème)
+    pub accent: Option<Color32>,
+    /// couleur des titres
+    pub heading: Option<Color32>,
+    /// couleur des liens
+    pub link: Option<Color32>,
 }
 
 impl Theme {
     pub fn light() -> Self {
-        Self { dark: false, background: None, print: false }
+        Self { dark: false, background: None, print: false, accent: None, heading: None, link: None }
     }
     pub fn dark() -> Self {
-        Self { dark: true, background: Some(Color32::from_gray(27)), print: false }
+        Self { background: Some(Color32::from_gray(27)), dark: true, ..Self::light() }
     }
     pub fn print() -> Self {
-        Self { dark: false, background: None, print: true }
+        Self { print: true, ..Self::light() }
     }
 
     /// `light`, `dark` ou `print`.
@@ -133,6 +139,12 @@ impl Theme {
             visuals.panel_fill = bg;
             visuals.window_fill = bg;
         }
+        if let Some(c) = self.accent {
+            visuals.selection.bg_fill = c;
+        }
+        if let Some(c) = self.link {
+            visuals.hyperlink_color = c;
+        }
         visuals
     }
 
@@ -154,10 +166,19 @@ pub struct Cover {
     pub subtitle: Option<String>,
     pub author: Option<String>,
     pub date: Option<String>,
+    /// une image (PNG, JPEG, SVG…) en haut de la page
+    pub logo: Option<std::path::PathBuf>,
+    /// hauteur du logo, en points (défaut 60)
+    pub logo_height: Option<f32>,
 }
 
-/// Textes de gauche, du centre et de droite d'un en-tête ou d'un pied de page, avec `{title}`, `{page}` et
-/// `{pages}`.
+/// Textes de gauche, du centre et de droite d'un en-tête ou d'un pied de page, avec des variables :
+/// - `{page}`, `{pages}` : la page et le nombre de pages ;
+/// - `{chapter}` (`{chapitre}`) : le dernier titre de premier niveau commencé à cette page ; `{section}` : le
+///   dernier sous-titre de ce chapitre ;
+/// - `{title}` (`{titre}`), `{author}` (`{auteur}`), `{date}` (`AAAA-MM-JJ`), `{stem}` (`{fichier}`) : le nom du
+///   fichier sans extension ;
+/// - toute clé du front matter (`{client}`, `{version}`…). Une variable inconnue ne donne rien.
 #[derive(Default, Clone, Debug)]
 pub struct Bar {
     pub left: String,
@@ -187,6 +208,8 @@ pub struct Options {
     pub bookmarks: bool,
     pub header: Option<Bar>,
     pub footer: Option<Bar>,
+    /// `{stem}` des barres (sinon le nom du document de l'éditeur)
+    pub stem: Option<String>,
     /// taille du texte courant, en points egui (None : celle de l'éditeur)
     pub text_size: Option<f32>,
     /// polices du système pour les caractères que les polices d'egui n'ont pas (émojis, idéogrammes…)
@@ -206,6 +229,7 @@ impl Default for Options {
             bookmarks: true,
             header: None,
             footer: Some(Bar::page_numbers()),
+            stem: None,
             text_size: None,
             system_fonts: true,
         }
@@ -429,17 +453,107 @@ fn outline(items: &[OutlineItem]) -> k::outline::Outline {
     outline
 }
 
-fn fill_template(template: &str, title: &str, page: usize, pages: usize) -> String {
-    template.replace("{title}", title).replace("{page}", &page.to_string()).replace("{pages}", &pages.to_string())
+/// Les variables d'un document pour l'aperçu d'une barre : celles de l'export, avec la page 1, son nombre de
+/// pages (`pages`) et le premier chapitre.
+pub fn preview_vars(text: &str, stem: Option<&str>, pages: usize) -> HashMap<String, String> {
+    let fm = egui_md::md_core::frontmatter::read(text);
+    let headings: Vec<(usize, &str)> = egui_md::md_core::frontmatter::split(text)
+        .1
+        .lines()
+        .filter_map(|l| {
+            let n = l.chars().take_while(|c| *c == '#').count();
+            (1..=6).contains(&n).then(|| l[n..].strip_prefix(' ')).flatten().map(|t| (n, t.trim()))
+        })
+        .collect();
+    let top = headings.iter().map(|h| h.0).min().unwrap_or(1);
+    let title = fm
+        .get("title")
+        .or_else(|| fm.get("titre"))
+        .map(|e| e.value.to_text())
+        .or_else(|| headings.iter().find(|h| h.0 == 1).map(|h| h.1.to_string()))
+        .unwrap_or_default();
+    let mut vars = document_vars(text, &title, None, stem, None);
+    let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    vars.insert("date".into(), egui_md::md_core::live::tasks::format_date(today.div_euclid(86_400)));
+    vars.insert("page".into(), "1".into());
+    vars.insert("pages".into(), pages.to_string());
+    if let Some(c) = headings.iter().find(|h| h.0 == top) {
+        vars.insert("chapter".into(), c.1.to_string());
+        vars.insert("chapitre".into(), c.1.to_string());
+    }
+    if let Some(sct) = headings.iter().find(|h| h.0 == top + 1) {
+        vars.insert("section".into(), sct.1.to_string());
+    }
+    vars
+}
+
+/// Remplace les `{variable}` de `template` par leur valeur dans `vars` (clé en minuscules), ou par rien.
+pub fn fill_template(template: &str, vars: &HashMap<String, String>) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(a) = rest.find('{') {
+        out.push_str(&rest[..a]);
+        let after = &rest[a + 1..];
+        match after.find('}') {
+            Some(b) if !after[..b].is_empty() && after[..b].chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) => {
+                out.push_str(vars.get(&after[..b].to_lowercase()).map_or("", String::as_str));
+                rest = &after[b + 1..];
+            }
+            _ => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Les variables communes à toutes les pages : front matter, titre, auteur, date, nom du fichier.
+fn document_vars(text: &str, title: &str, author: Option<&str>, stem: Option<&str>, today: Option<String>) -> HashMap<String, String> {
+    let mut vars = HashMap::new();
+    let fm = egui_md::md_core::frontmatter::read(text);
+    for e in fm.entries.iter().filter(|e| !e.duplicate) {
+        vars.insert(e.key.to_lowercase(), e.value.to_text());
+    }
+    let mut set = |keys: &[&str], v: &str| {
+        for k in keys {
+            vars.insert(k.to_string(), v.to_string());
+        }
+    };
+    set(&["title", "titre"], title);
+    if let Some(a) = author.map(str::to_string).or_else(|| fm.get("author").or_else(|| fm.get("auteur")).map(|e| e.value.to_text())) {
+        set(&["author", "auteur"], &a);
+    }
+    if let Some(s) = stem {
+        set(&["stem", "fichier"], s);
+    }
+    if let Some(d) = today {
+        set(&["date"], &d);
+    }
+    vars
 }
 
 // ---- couverture et table des matières ----------------------------------------------------------------
 
-fn draw_cover(ui: &mut egui::Ui, cover: &Cover, title: &str, geo: &Geo) {
-    let accent = ui.visuals().hyperlink_color;
-    ui.add_space(geo.content_h() * 0.30);
+fn draw_cover(ui: &mut egui::Ui, cover: &Cover, title: &str, geo: &Geo, heading: Option<Color32>) {
+    let accent = ui.visuals().selection.bg_fill;
+    let mut space = geo.content_h() * 0.30;
+    if let Some(logo) = &cover.logo {
+        let h = cover.logo_height.unwrap_or(60.0) / SCALE;
+        ui.vertical_centered(|ui| {
+            let uri = format!("file://{}", logo.display());
+            ui.add(egui::Image::new(uri).max_height(h).max_width(geo.content_w() * 0.6).fit_to_exact_size(egui::vec2(geo.content_w() * 0.6, h)));
+        });
+        space -= h;
+    }
+    ui.add_space(space.max(20.0));
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new(title).size(38.0).strong());
+        let mut t = RichText::new(title).size(38.0).strong();
+        if let Some(c) = heading {
+            t = t.color(c);
+        }
+        ui.label(t);
         ui.add_space(14.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(90.0, 3.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 1.5, accent);
@@ -516,6 +630,7 @@ pub fn build(editor: &mut MarkdownEditor, o: &Options) -> Result<Pdf, String> {
     editor.set_default_width(None);
     editor.set_floating_toc(false);
     editor.set_mermaid_theme(Some(o.theme.mermaid()));
+    editor.set_heading_color(o.theme.heading);
     if o.text_size.is_some() {
         editor.set_text_size(o.text_size);
     }
@@ -538,12 +653,22 @@ pub fn build(editor: &mut MarkdownEditor, o: &Options) -> Result<Pdf, String> {
     let found: Vec<(f32, f32)> = headings.iter().map(|h| h.span).collect();
     let body_tops = page_tops(&spans, body.height, &found, geo.content_h());
 
-    let title = o.title.clone().or_else(|| headings.iter().find(|h| h.level == 1).map(|h| h.title.clone())).unwrap_or_default();
+    let fm = egui_md::md_core::frontmatter::read(editor.text());
+    let fm_title = fm.get("title").or_else(|| fm.get("titre")).map(|e| e.value.to_text()).filter(|t| !t.is_empty());
+    let title = o
+        .title
+        .clone()
+        .or(fm_title)
+        .or_else(|| headings.iter().find(|h| h.level == 1).map(|h| h.title.clone()))
+        .unwrap_or_default();
+    let stem = o.stem.clone().or_else(|| editor.document_path().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()));
+    let vars = document_vars(editor.text(), &title, o.author.as_deref(), stem.as_deref(), editor.today());
+    let top_level = headings.iter().map(|h| h.level).min().unwrap_or(1);
 
     // la couverture
     let cover = o.cover.as_ref().map(|c| {
         let cover_title = c.title.clone().unwrap_or_else(|| title.clone());
-        env.render(geo.content_w(), false, |ui| draw_cover(ui, c, &cover_title, &geo))
+        env.render(geo.content_w(), c.logo.is_some(), |ui| draw_cover(ui, c, &cover_title, &geo, o.theme.heading))
     });
     let cover_pages = usize::from(cover.is_some());
 
@@ -652,7 +777,23 @@ pub fn build(editor: &mut MarkdownEditor, o: &Options) -> Result<Pdf, String> {
                 if spec.sec != Sec::Cover {
                     for (bar, y) in [(&o.header, geo.margin * 0.45), (&o.footer, geo.h - geo.margin * 0.55)] {
                         let Some(bar) = bar else { continue };
-                        let slots = [&bar.left, &bar.center, &bar.right].map(|s| fill_template(s, &title, index + 1, total));
+                        let mut vars = vars.clone();
+                        vars.insert("page".into(), (index + 1).to_string());
+                        vars.insert("pages".into(), total.to_string());
+                        // le chapitre et la section en cours à cette page (le dernier commencé avant sa fin)
+                        if spec.sec == Sec::Body {
+                            let before: Vec<&Heading> = headings.iter().filter(|h| h.span.0 < spec.end).collect();
+                            let chapter = before.iter().rposition(|h| h.level == top_level);
+                            if let Some(c) = chapter {
+                                vars.insert("chapter".into(), before[c].title.clone());
+                                vars.insert("chapitre".into(), before[c].title.clone());
+                            }
+                            let from = chapter.map_or(0, |c| c + 1);
+                            if let Some(sec) = before[from..].iter().rev().find(|h| h.level == top_level + 1) {
+                                vars.insert("section".into(), sec.title.clone());
+                            }
+                        }
+                        let slots = [&bar.left, &bar.center, &bar.right].map(|s| fill_template(s, &vars));
                         if slots.iter().all(|s| s.is_empty()) {
                             continue;
                         }
@@ -740,6 +881,15 @@ mod tests {
         let spans = vec![(5.0, 25.0), (25.0, 45.0), (95.0, 115.0), (115.0, 135.0)];
         let tops = page_tops(&spans, 300.0, &[(25.0, 45.0), (95.0, 115.0)], 100.0);
         assert_eq!(tops[1], 25.0);
+    }
+
+    #[test]
+    fn a_bar_says_its_variables() {
+        let text = "---\ntitle: Rapport\nclient: ACME\n---\n# Un\n";
+        let mut vars = document_vars(text, "Rapport", None, Some("rapport-2026"), Some("2026-12-15".into()));
+        vars.insert("page".into(), "2".into());
+        assert_eq!(fill_template("{titre} · {client} — {stem}", &vars), "Rapport · ACME — rapport-2026");
+        assert_eq!(fill_template("{page}/{pages}{inconnue} {date} {pas une variable}", &vars), "2/ 2026-12-15 {pas une variable}");
     }
 
     #[test]
