@@ -1,7 +1,7 @@
 //! Menu de complétion sous le caret : liens wiki après `[[` (suggestions de l'hôte). Le même menu
 //! sert au menu `/` et aux émojis `:nom`. ↑ / ↓ : choix ; Entrée / Tab : insérer ; Échap : fermer.
 
-use egui::{Area, Frame, Id, Key, Order, Pos2, RichText, Ui};
+use egui::{Area, Frame, Id, Key, Order, Pos2, Ui};
 
 /// Un choix : libellé affiché, texte qui remplace la requête.
 #[derive(Clone, Debug, PartialEq)]

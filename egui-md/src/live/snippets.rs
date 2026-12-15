@@ -117,6 +117,9 @@ const SLASH: &[(&str, &str, &str, bool)] = &[
     ("Lien", "lien link url", "[$0](https://)", false),
     ("Table des matières", "toc sommaire table matieres", "[TOC]\n", true),
     ("Sommaire du chapitre", "toc sommaire chapitre section local", "[TOC local niveaux=2]\n", true),
+    ("Tâches à faire", "todo taches afaire liste bloc", "[todo]$0\n", true),
+    ("Tâches terminées", "done taches terminees faites liste bloc", "[done]$0\n", true),
+    ("Mentions", "mention mentions personnes liste bloc", "[mention]$0\n", true),
     ("Émoji", "emoji emoticone smiley", ":$0", false),
     ("Séparateur", "separateur hr ligne", "---\n", true),
 ];
@@ -138,4 +141,140 @@ pub fn slash_matches(q: &str) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// Entrée « Tâche… » du menu `/` (avec `set_task_editor`) : `\u{3}` marque l'insertion qui ouvre la fenêtre de l'hôte.
+pub const TASK_ITEM: &str = "\u{3}- [ ] $0";
+
+/// Champs proposés par `/` dans une ligne de tâche : (libellé, mots-clés, texte inséré ; `{id}` : un identifiant libre,
+/// `{today}` : la date du jour).
+const TASK_FIELDS: &[(&str, &str, &str)] = &[
+    ("📅 Échéance", "echeance due date pour", "📅 "),
+    ("⏳ Prévue le", "prevue planifiee scheduled date", "⏳ "),
+    ("🛫 Début", "debut start commence date", "🛫 "),
+    ("🔁 Récurrence", "recurrence repeter repeat every chaque tous", "🔁 "),
+    ("🔺 Priorité la plus haute", "priorite urgente highest", "🔺 "),
+    ("⏫ Priorité haute", "priorite haute high", "⏫ "),
+    ("🔼 Priorité moyenne", "priorite moyenne medium", "🔼 "),
+    ("🔽 Priorité basse", "priorite basse low", "🔽 "),
+    ("⏬ Priorité la plus basse", "priorite lowest", "⏬ "),
+    ("🆔 Identifiant", "identifiant id", "🆔 {id} "),
+    ("⛔ Dépend de", "depend dependance bloquee after apres", "⛔ "),
+    ("➕ Créée le", "creee created", "➕ {today} "),
+];
+
+fn plain(s: &str) -> String {
+    s.to_lowercase().replace(['é', 'è', 'ê'], "e").replace('à', "a")
+}
+
+/// Une entrée de complétion : (libellé, insertion, détail).
+pub type Choice = (String, String, String);
+
+/// Complétion dans une ligne de tâche, `before` étant le texte de la ligne avant le caret (après la case) :
+/// - `/mot` : les champs (📅 échéance, 🔁 récurrence, priorités…) ;
+/// - après `📅` / `⏳` / `🛫` / `➕` : des dates (« demain », « vendredi », ce que dit la saisie), écrites `AAAA-MM-JJ` ;
+/// - après `🔁` : des règles (« chaque semaine »…), écrites en anglais pour Obsidian ;
+/// - après `⛔` : les identifiants des tâches ouvertes.
+///
+/// Rend l'octet (dans `before`) où commence la requête et les entrées (libellé, insertion, détail).
+pub fn task_completion(before: &str, today: Option<i64>, ids: &[(String, String)], taken: &[String]) -> Option<(usize, Vec<Choice>)> {
+    use md_core::live::dates::date_suggestions;
+    use md_core::live::taskdraft::{new_id, recurrence_suggestions};
+    use md_core::live::tasks::{Field, emoji_field, format_date};
+    // `/mot` en début de mot
+    if let Some(k) = before.rfind('/') {
+        let q = &before[k + 1..];
+        let starts_word = k == 0 || before[..k].ends_with(' ');
+        if starts_word && q.chars().count() <= 12 && q.chars().all(|c| c.is_alphanumeric()) {
+            let qp = plain(q);
+            let seed = before.len() as u64 * 7919 + taken.len() as u64;
+            let items = TASK_FIELDS
+                .iter()
+                .filter(|(label, kw, _)| qp.is_empty() || kw.split(' ').any(|w| w.starts_with(&qp)) || plain(label).contains(&qp))
+                .filter(|(_, _, ins)| !ins.contains("{today}") || today.is_some())
+                .map(|(label, _, ins)| {
+                    let ins = ins.replace("{id}", &new_id(seed, taken)).replace("{today}", &today.map(format_date).unwrap_or_default());
+                    (label.to_string(), ins, String::new())
+                })
+                .collect();
+            return Some((k, items));
+        }
+    }
+    // la dernière métadonnée avant le caret et ce qui la suit
+    let (at, field) = before.char_indices().rev().find_map(|(i, c)| emoji_field(c).map(|f| (i + c.len_utf8(), f)))?;
+    let mut start = at;
+    if before[start..].starts_with('\u{FE0F}') {
+        start += 3;
+    }
+    if !before[start..].starts_with(' ') {
+        return None;
+    }
+    start += 1;
+    let q = &before[start..];
+    if q.chars().count() > 30 || q.starts_with(' ') {
+        return None;
+    }
+    let done = |valid: bool| q.ends_with(' ') && valid;
+    match field {
+        f if f.is_date() => {
+            let today = today?;
+            let t = q.trim();
+            if md_core::live::tasks::parse_date(t).is_some() && (q.ends_with(' ') || t.len() == 10) {
+                return None;
+            }
+            if done(md_core::live::dates::parse_human_date(t, today).is_some()) {
+                return None;
+            }
+            let items = date_suggestions(t, today).into_iter().map(|(label, iso)| (label, format!("{iso} "), iso)).collect();
+            Some((start, items))
+        }
+        Field::Recurrence => {
+            if done(md_core::live::taskdraft::Repeat::parse(q.trim()).is_some()) {
+                return None;
+            }
+            let items = recurrence_suggestions(q).into_iter().map(|(label, rule)| (label, format!("{rule} "), rule)).collect();
+            Some((start, items))
+        }
+        Field::DependsOn => {
+            let k = q.rfind(',').map_or(0, |k| k + 1);
+            let part = &q[k..];
+            if part.contains(' ') {
+                return None;
+            }
+            let pl = plain(part);
+            let items = ids
+                .iter()
+                .filter(|(id, text)| pl.is_empty() || id.starts_with(&pl) || plain(text).contains(&pl))
+                .map(|(id, text)| (text.clone(), id.clone(), id.clone()))
+                .collect();
+            Some((start + k, items))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod task_tests {
+    use super::*;
+
+    #[test]
+    fn a_task_line_offers_its_fields_then_their_values() {
+        let today = md_core::live::tasks::days_from_civil(2026, 11, 25);
+        let (k, items) = task_completion("Appeler /éch", Some(today), &[], &[]).unwrap();
+        assert_eq!(k, "Appeler ".len());
+        assert_eq!(items[0].1, "📅 ");
+        let (k, items) = task_completion("Appeler 📅 dem", Some(today), &[], &[]).unwrap();
+        assert_eq!(k, "Appeler 📅 ".len());
+        assert_eq!((items[0].0.as_str(), items[0].1.as_str()), ("Demain", "2026-11-26 "));
+        assert!(task_completion("Appeler 📅 2026-11-26 ", Some(today), &[], &[]).is_none(), "date écrite : plus de menu");
+        let (_, items) = task_completion("Arroser 🔁 chaque se", Some(today), &[], &[]).unwrap();
+        assert_eq!(items[0].1, "every week ");
+        assert!(task_completion("Arroser 🔁 every week ", Some(today), &[], &[]).is_none());
+        let ids = vec![("ab12cd".to_string(), "Relire".to_string())];
+        let (k, items) = task_completion("Publier ⛔ x1,re", Some(today), &ids, &[]).unwrap();
+        assert_eq!(k, "Publier ⛔ x1,".len());
+        assert_eq!(items[0].1, "ab12cd");
+        assert!(task_completion("texte simple", Some(today), &[], &[]).is_none());
+        assert!(task_completion("http://exemple", Some(today), &[], &[]).is_none(), "un / dans un mot n'ouvre rien");
+    }
 }

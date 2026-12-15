@@ -139,7 +139,8 @@ const EMOJIS: &[(char, Field)] = &[
     ('⛔', Field::DependsOn),
 ];
 
-fn emoji_field(c: char) -> Option<Field> {
+/// Champ d'un émoji (`📅` → échéance).
+pub fn emoji_field(c: char) -> Option<Field> {
     EMOJIS.iter().find(|e| e.0 == c).map(|e| e.1)
 }
 

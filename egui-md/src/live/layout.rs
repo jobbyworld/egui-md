@@ -17,6 +17,8 @@ use md_core::live::syntax::{BOLD, CODE, ITAL, InlineCache, LINK, LineKind, MARK,
 
 /// Préfixe des destinations de mentions dans `Built::links` (jamais dans une adresse) : `\u{1}nom`.
 pub const MENTION_PREFIX: char = '\u{1}';
+/// Préfixe des destinations des pastilles de tâche (avec `set_task_editor`) : `\u{2}` + émoji du champ.
+pub const TASK_FIELD_PREFIX: char = '\u{2}';
 
 use super::widgets;
 use crate::code::Highlighter;
@@ -63,6 +65,8 @@ pub struct Opts {
     pub source: bool,
     /// date du jour (`AAAA-MM-JJ`) : échéances dépassées ou du jour en couleur
     pub today: Option<Rc<str>>,
+    /// pastilles de tâche cliquables (l'hôte ouvre une fenêtre de saisie)
+    pub task_editor: bool,
 }
 
 /// Rôle d'une ligne vis-à-vis des blocs widgets.
@@ -678,6 +682,10 @@ impl Layout {
                     _ => 0,
                 };
                 set(content + m.range.start, content + m.range.end, TMETA | variant << TMETA_SHIFT);
+                if self.opts.task_editor {
+                    let f = md_core::live::tasks::field_emoji(m.field);
+                    links.push((content + m.range.start..content + m.range.end, format!("{TASK_FIELD_PREFIX}{f}"), false));
+                }
             }
         }
 

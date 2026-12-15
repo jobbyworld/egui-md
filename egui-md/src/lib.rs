@@ -22,7 +22,11 @@ mod table;
 mod theme;
 
 pub use floating_toc::{FloatingToc, TocItem};
-pub use live::{MarkdownEditor, Output};
+pub use live::{CALLOUTS, Command, MarkdownEditor, Output, Request};
+pub use md_core::live::blocks::{BlockKind, ListBlock, ListBlockKind};
+pub use md_core::live::syntax::MentionScope;
+pub use md_core::live::taskdraft::{Repeat, RepeatUnit, TaskDraft};
+pub use md_core::live::tasks::{Field as TaskField, Priority};
 pub use live::model;
 pub use md_core;
 pub use md_core::NumberingState;

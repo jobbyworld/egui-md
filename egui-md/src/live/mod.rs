@@ -6,6 +6,8 @@
 //! transactions, annulation, structure, commandes) est dans `md_core::live` ; ce module fait la
 //! mise en page (virtualisée), l'entrée (souris, clavier, IME, presse-papiers) et le rendu.
 
+mod actions;
+pub use actions::{CALLOUTS, Command, Request};
 mod complete;
 mod search;
 mod snippets;
@@ -46,6 +48,8 @@ pub struct Output {
     pub wikilink_clicked: Option<String>,
     /// mention cliquée (`@joachim` → `joachim`, `@[Jean Dupont]` → `Jean Dupont`)
     pub mention_clicked: Option<String>,
+    /// une fenêtre de saisie que l'hôte peut ouvrir (bloc inséré par le menu `/`, tâche à éditer)
+    pub request: Option<Request>,
 }
 
 /// Clé de validité d'une mise en page : texte, sélection, révélation, largeur, thème, numéros de titres.
@@ -136,6 +140,10 @@ pub struct MarkdownEditor {
     today: Option<String>,
     /// menu des états d'une case ouvert par un clic droit : `[` de la case, position (écran)
     task_menu: Option<(usize, Pos2)>,
+    /// rendre le focus à la prochaine frame (après une commande de l'hôte)
+    want_focus: bool,
+    /// demande à l'hôte, rendue par la prochaine [`Output`]
+    request: Option<Request>,
 }
 
 /// Largeur de la marge des numéros de titres et des chevrons de repli.
@@ -212,6 +220,8 @@ impl MarkdownEditor {
             task_tracking: false,
             today: None,
             task_menu: None,
+            want_focus: false,
+            request: None,
         }
     }
 
@@ -320,6 +330,13 @@ impl MarkdownEditor {
     }
 
     /// Menu `/` en début de ligne : insère un titre, une liste, un bloc de code, une table…
+    /// Une fenêtre de saisie des tâches chez l'hôte : clic sur une pastille (📅, 🔁…), « Modifier la tâche… » au clic
+    /// droit d'une case et « Tâche… » dans le menu `/` donnent [`Output::request`] ([`Request::Task`]).
+    pub fn set_task_editor(&mut self, on: bool) {
+        self.opts.task_editor = on;
+        self.lay = None;
+    }
+
     pub fn set_slash_menu(&mut self, on: bool) {
         self.slash_menu = on;
     }
@@ -698,6 +715,11 @@ impl MarkdownEditor {
         let origin = full_min.to_vec2() + vec2(col_x + gutter, 0.0);
         let clip = ui.clip_rect();
         let visible = (clip.min.y - origin.y - 50.0)..(clip.max.y - origin.y + 50.0);
+        // une commande de l'hôte (barre d'outils, menu) rend le focus à l'éditeur
+        if std::mem::take(&mut self.want_focus) {
+            ui.memory_mut(|m| m.request_focus(id));
+            self.scroll_caret = true;
+        }
         let focused = ui.memory(|m| m.has_focus(id));
         let prev = self.lay.take();
         let (key, mut lay) = self.layout(&Frame { ui, th: &th, width, focused }, prev);
@@ -724,7 +746,8 @@ impl MarkdownEditor {
         if resp.hovered() {
             // main : lien suivable, ou case à cocher cliquable
             let over_task = !self.opts.source && resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
-            let icon = if (follow && hover_link.is_some()) || cell_link.is_some() || over_task { CursorIcon::PointingHand } else { CursorIcon::Text };
+            let over_pill = hover_link.as_ref().is_some_and(|(u, _)| u.starts_with(layout::TASK_FIELD_PREFIX));
+            let icon = if (follow && hover_link.is_some()) || cell_link.is_some() || over_task || over_pill { CursorIcon::PointingHand } else { CursorIcon::Text };
             ui.ctx().set_cursor_icon(icon);
         }
 
@@ -775,6 +798,15 @@ impl MarkdownEditor {
                 if let Some(at) = task {
                     let today = self.task_tracking.then(|| self.today()).flatten();
                     commands::toggle_task(&mut self.doc, at, today.as_deref(), now);
+                } else if let Some(f) = hover_link.as_ref().and_then(|(u, _)| u.strip_prefix(layout::TASK_FIELD_PREFIX)) {
+                    // pastille de tâche : la fenêtre de saisie de l'hôte, sur ce champ
+                    let field = f.chars().next().and_then(md_core::live::tasks::emoji_field);
+                    let b = lay.src_at(local.to_vec2());
+                    let end = self.doc.line_end(b);
+                    self.doc.set_sel(Sel::caret(end));
+                    if let Some(draft) = self.task() {
+                        self.request = Some(Request::Task { draft, field });
+                    }
                 } else if let (true, Some((url, wiki))) = (follow || cell_link.is_some(), hover_link.clone()) {
                     if wiki { wikilink_clicked = Some(url) } else { link_clicked = Some(url) }
                 } else {
@@ -929,7 +961,7 @@ impl MarkdownEditor {
         if mention_clicked.is_some() {
             link_clicked = None;
         }
-        Output { changed, response: resp, link_clicked, wikilink_clicked, mention_clicked }
+        Output { changed, response: resp, link_clicked, wikilink_clicked, mention_clicked, request: self.request.take() }
     }
 
     /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
@@ -1060,10 +1092,36 @@ impl MarkdownEditor {
         // les fonctions de l'ancien éditeur comptent en caractères
         let ch = text[..head].chars().count();
         let byte = |c: usize| snippets::byte_of(text, c);
+        // une ligne de tâche, après la case : ses champs (`/`), ses dates, sa récurrence, ses dépendances
+        if self.slash_menu
+            && let Some((range, draft)) = md_core::live::taskdraft::task_at(text, head)
+        {
+            let body = range.start + draft.prefix.len() + 3;
+            if head > body {
+                let today = self.today().and_then(|t| md_core::live::tasks::parse_date(&t));
+                let all = self.st.as_ref().map(|(_, st, t)| md_core::live::tasks::tasks(t, st)).unwrap_or_default();
+                let open = md_core::live::tasks::open_ids(&all);
+                let ids: Vec<(String, String)> = all
+                    .iter()
+                    .filter_map(|t| t.get(md_core::live::tasks::Field::Id).filter(|id| open.contains(*id)).map(|id| (id.to_string(), t.text.clone())))
+                    .collect();
+                let taken: Vec<String> = all.iter().filter_map(|t| t.get(md_core::live::tasks::Field::Id)).map(str::to_string).collect();
+                if let Some((k, items)) = snippets::task_completion(&text[body..head], today, &ids, &taken) {
+                    let items = items.into_iter().map(|(label, insert, detail)| complete::Item { label, insert, detail }).collect();
+                    return Some((body + k, items));
+                }
+            }
+        }
         if self.slash_menu
             && let Some((start, q)) = snippets::open_slash(text, ch)
         {
-            let items = snippets::slash_matches(&q).into_iter().map(|(label, snip)| complete::Item { label, insert: snip, detail: String::new() }).collect();
+            let mut items: Vec<_> = snippets::slash_matches(&q).into_iter().map(|(label, snip)| complete::Item { label, insert: snip, detail: String::new() }).collect();
+            // la fenêtre de saisie des tâches de l'hôte
+            let ql = q.to_lowercase();
+            if self.opts.task_editor && (ql.is_empty() || ["tache", "tâche", "todo", "action", "task"].iter().any(|w| w.starts_with(&ql))) {
+                let at = items.iter().position(|i| i.label == "Liste de tâches").map_or(items.len(), |i| i + 1);
+                items.insert(at, complete::Item { label: "Tâche…".into(), insert: snippets::TASK_ITEM.into(), detail: "dates, récurrence, priorité".into() });
+            }
             return Some((byte(start), items));
         }
         if self.mention_completion
@@ -1107,9 +1165,11 @@ impl MarkdownEditor {
         if it.insert.ends_with("]]") && self.doc.text[head..].starts_with("]]") {
             end += 2;
         }
-        let (block, snip) = match it.insert.strip_prefix('\u{1}') {
+        let task_dialog = it.insert == snippets::TASK_ITEM;
+        let insert = it.insert.trim_start_matches('\u{3}');
+        let (block, snip) = match insert.strip_prefix('\u{1}') {
             Some(s) => (true, s),
-            None => (false, it.insert.as_str()),
+            None => (false, insert),
         };
         let prev_nonblank = block
             && m.start > 0
@@ -1119,6 +1179,14 @@ impl MarkdownEditor {
         let caret = m.start + lead.len() + before.len();
         self.doc.apply(vec![Change::new(m.start..end, format!("{lead}{before}{after}"))], Some(Sel::caret(caret)), EditKind::Other, now);
         self.menu = None;
+        if block && let Some(b) = md_core::live::blocks::ListBlock::parse(snip.split('\n').next().unwrap_or("").replace("$0", "").as_str()) {
+            self.request = Some(Request::ListBlock(b));
+        }
+        if task_dialog
+            && let Some(draft) = self.task()
+        {
+            self.request = Some(Request::Task { draft, field: None });
+        }
     }
 
     /// Après le rendu : titres et leur position (sommaire), défilement demandé vers un titre.
@@ -1793,6 +1861,7 @@ impl MarkdownEditor {
         }
         let cur = (b[at + 1] as char).to_ascii_lowercase();
         let mut picked = None;
+        let mut edit = false;
         let shown = egui::Area::new(id.with("task_menu")).order(egui::Order::Foreground).constrain(true).fixed_pos(pos).show(ui.ctx(), |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_min_width(150.0);
@@ -1805,12 +1874,25 @@ impl MarkdownEditor {
                             picked = Some(s.symbol);
                         }
                     }
+                    if self.opts.task_editor {
+                        ui.separator();
+                        if ui.selectable_label(false, "       Modifier la tâche…").clicked() {
+                            edit = true;
+                        }
+                    }
                 });
             });
         });
         let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
         let just_opened = ui.input(|i| i.pointer.secondary_clicked());
-        if let Some(c) = picked {
+        if edit {
+            let end = self.doc.line_end(at);
+            self.doc.set_sel(Sel::caret(end));
+            if let Some(draft) = self.task() {
+                self.request = Some(Request::Task { draft, field: None });
+            }
+            self.task_menu = None;
+        } else if let Some(c) = picked {
             let today = self.task_tracking.then(|| self.today()).flatten();
             commands::set_task_status(&mut self.doc, at, c, today.as_deref(), now);
             self.task_menu = None;

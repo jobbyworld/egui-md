@@ -4,8 +4,11 @@
 //! Le texte reste une `String` : un `replace_range` sur 1 Mo coûte quelques dizaines de µs, et
 //! pulldown-cmark comme la mise en page travaillent sur des `&str` contigus (une rope imposerait des copies).
 
+pub mod blocks;
 pub mod commands;
+pub mod dates;
 pub mod syntax;
+pub mod taskdraft;
 pub mod tasks;
 
 use std::ops::Range;
