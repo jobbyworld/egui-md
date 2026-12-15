@@ -749,5 +749,7 @@ mod tests {
         let pdf = markdown_to_pdf(text, None, &o).expect("un PDF");
         assert!(pdf.bytes.starts_with(b"%PDF"));
         assert_eq!(pdf.pages, 3, "couverture, sommaire, corps");
+        // chaque lettre a sa police (les émojis demandent celles du système, coupées ici)
+        assert!(pdf.skipped.iter().all(|(what, _)| what.contains("U+1F")), "{:?}", pdf.skipped);
     }
 }

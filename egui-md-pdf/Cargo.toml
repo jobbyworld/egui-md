@@ -12,7 +12,7 @@ syntect = ["egui-md/syntect"]
 
 [dependencies]
 egui-md = { path = "../egui-md", default-features = false, features = ["svg-text", "emoji"] }
-egui = "0.38"
+egui = { version = "0.38", features = ["default_fonts"] }  # le texte du PDF est dessiné avec ces polices
 egui_extras = { version = "0.38", default-features = false, features = ["file", "image", "svg"] }
 egui_system_font_provider = "0.38"
 craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "aea7aebc8199a695013224dba3f71f5ca8d9734c", default-features = false, features = ["write"] }
