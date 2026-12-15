@@ -3,8 +3,6 @@
 //! `cargo run -p egui-md-app [fichier.md]`
 
 mod export;
-mod listblock;
-mod taskdialog;
 mod toolbar;
 mod vault;
 
@@ -53,8 +51,6 @@ struct App {
     export: export::Settings,
     export_open: bool,
     exporting: Option<export::Running>,
-    list_block: Option<listblock::Dialog>,
-    task: Option<taskdialog::Dialog>,
     toast: Option<Toast>,
     clipboard: Option<arboard::Clipboard>,
     /// le titre de la fenêtre envoyé en dernier
@@ -94,8 +90,6 @@ impl App {
             export: get("export").map(|s| export::Settings::parse(&s)).unwrap_or_default(),
             export_open: false,
             exporting: None,
-            list_block: None,
-            task: None,
             toast: None,
             clipboard: arboard::Clipboard::new().ok(),
             title: String::new(),
@@ -261,8 +255,7 @@ impl App {
 
     /// La fenêtre « Tâche » : celle de la ligne du caret, ou une nouvelle.
     fn open_task(&mut self) {
-        let draft = self.ed.task();
-        self.task = Some(taskdialog::Dialog::new(&mut self.ed, draft, None));
+        self.ed.open_task_dialog();
     }
 
     fn apply_view(&mut self) {
@@ -276,7 +269,7 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut as K, Modifiers as M};
         // une fenêtre ouverte garde le clavier
-        if self.task.is_some() || self.list_block.is_some() || self.export_open || self.pending.is_some() {
+        if self.ed.is_dialog_open() || self.export_open || self.pending.is_some() {
             return;
         }
         let hit = |m: M, k: Key| ctx.input_mut(|i| i.consume_shortcut(&K::new(m, k)));
@@ -502,16 +495,6 @@ impl eframe::App for App {
         egui::Panel::top("header").frame(egui::Frame::new().fill(bg).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.header(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(egui::Margin { left: 16, right: 16, top: 8, bottom: 0 })).show(ui, |ui| {
             let o = self.ed.show(ui);
-            // un bloc [todo] / [done] / [mention] choisi dans le menu « / » : ses réglages tout de suite
-            match o.request.clone() {
-                Some(egui_md::Request::ListBlock(b)) => self.list_block = Some(listblock::Dialog::new(b, &mut self.ed).inserted()),
-                // « Tâche… » du menu « / », « Modifier la tâche… » d'une case, une pastille (📅, 🔁…)
-                Some(egui_md::Request::Task { draft, field }) => {
-                    let draft = Some(draft).filter(|d| !d.text.trim().is_empty() || field.is_some());
-                    self.task = Some(taskdialog::Dialog::new(&mut self.ed, draft, field));
-                }
-                None => {}
-            }
             if let Some(url) = o.link_clicked {
                 let web = url.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphabetic()));
                 if web {
@@ -548,12 +531,6 @@ impl eframe::App for App {
             if asked.pick_image {
                 self.pick_image();
             }
-            if asked.task {
-                self.open_task();
-            }
-            if let Some(b) = asked.list_block {
-                self.list_block = Some(listblock::Dialog::new(b, &mut self.ed));
-            }
         }
 
         // la ligne d'information
@@ -575,21 +552,6 @@ impl eframe::App for App {
             });
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-
-        if let Some(d) = self.task.as_mut()
-            && d.show(&ctx, &mut self.ed).is_some()
-        {
-            self.task = None;
-            self.ed.request_focus();
-        }
-        if let Some(d) = self.list_block.as_mut()
-            && let Some(answer) = d.show(&ctx) {
-                self.list_block = None;
-                match answer {
-                    Some(b) => self.ed.run(Command::SetListBlock(b)),
-                    None => self.ed.request_focus(),
-                }
-            }
 
         if self.export_open {
             match export::dialog(&ctx, &mut self.export) {

@@ -4,11 +4,12 @@
 //! sort. Ouverte sur un seul champ (clic sur une pastille 📅, 🔁…), elle est compacte : « Toutes les options… »
 //! la déplie.
 
-use eframe::egui::{self, Button, Color32, RichText};
-use egui_md::model::dates::{MONTHS, human_day, parse_human_date};
-use egui_md::model::taskdraft::new_id;
-use egui_md::model::tasks::{STATUSES, StatusKind, days_from_civil, civil_from_days, format_date, parse_date, weekday};
-use egui_md::{Command, MarkdownEditor, Priority, Repeat, RepeatUnit, TaskDraft, TaskField};
+use egui::{Button, Color32, RichText};
+use md_core::live::dates::{MONTHS, human_day, parse_human_date};
+use md_core::live::taskdraft::{Repeat, RepeatUnit, TaskDraft, new_id};
+use md_core::live::tasks::{Field as TaskField, Priority, STATUSES, StatusKind, civil_from_days, days_from_civil, format_date, parse_date, weekday};
+
+use super::{Command, MarkdownEditor};
 
 const DATES: [(TaskField, &str, &str); 3] =
     [(TaskField::Due, "📅", "Échéance"), (TaskField::Scheduled, "⏳", "Prévue le"), (TaskField::Start, "🛫", "Début")];
@@ -22,7 +23,7 @@ struct Other {
     draft: Option<TaskDraft>,
 }
 
-pub struct Dialog {
+pub(crate) struct TaskDialog {
     draft: TaskDraft,
     /// le caret était sur une tâche : on la modifie
     editing: bool,
@@ -62,13 +63,11 @@ fn input_of(iso: Option<&str>, today: i64) -> String {
     if parse_human_date(&h, today) == Some(d) { h } else { format_date(d) }
 }
 
-impl Dialog {
+impl TaskDialog {
     /// `draft` : la tâche de la ligne du caret (modifiée) ou `None` (une nouvelle) ; `field` : n'ouvrir que ce champ.
-    pub fn new(ed: &mut MarkdownEditor, draft: Option<TaskDraft>, field: Option<TaskField>) -> Self {
-        let today = ed.today().and_then(|t| parse_date(&t)).unwrap_or_else(|| {
-            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            (secs / 86_400) as i64
-        });
+    pub(crate) fn new(ed: &mut MarkdownEditor, draft: Option<TaskDraft>, field: Option<TaskField>) -> Self {
+        // sans date du jour (WASM) : le 1er janvier 2026, pour que les mots restent compris
+        let today = ed.today().and_then(|t| parse_date(&t)).unwrap_or_else(|| days_from_civil(2026, 1, 1));
         let editing = draft.is_some();
         let draft = draft.unwrap_or_default();
         let inputs = DATES.map(|(f, _, _)| input_of(draft.date(f), today));
@@ -147,7 +146,7 @@ impl Dialog {
     }
 
     /// `None` : toujours ouverte ; `Some(false)` : annulée ; `Some(true)` : écrite dans l'éditeur.
-    pub fn show(&mut self, ctx: &egui::Context, ed: &mut MarkdownEditor) -> Option<bool> {
+    pub(crate) fn show(&mut self, ctx: &egui::Context, ed: &mut MarkdownEditor) -> Option<bool> {
         let mut answer = None;
         let title = match (self.only, self.editing) {
             (Some(TaskField::Recurrence), _) => "Récurrence",

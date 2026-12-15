@@ -64,11 +64,10 @@ pub const CALLOUTS: &[(&str, &str)] = &[
     ("quote", "Citation"),
 ];
 
-/// Ce que l'éditeur demande à l'hôte (dans [`crate::Output::request`]) : ouvrir une fenêtre de saisie, puis écrire le
-/// résultat avec [`Command::SetListBlock`] ou [`Command::SetTask`]. Le caret est déjà sur la ligne concernée.
+/// Une fenêtre de saisie à ouvrir (le caret est déjà sur la ligne concernée).
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
-pub enum Request {
+pub(crate) enum Request {
     /// un bloc `[todo]` / `[done]` / `[mention]` inséré par le menu `/`
     ListBlock(md_core::live::blocks::ListBlock),
     /// une tâche à éditer (menu `/` « Tâche… », clic droit « Modifier la tâche… », clic sur une pastille) ;

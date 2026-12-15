@@ -2,7 +2,7 @@
 //! citation, listes | autres actions. Ses menus s'ouvrent au-dessus d'elle.
 
 use eframe::egui::{self, Button, Color32, CornerRadius, Image, ImageSource, RichText, Ui, Vec2};
-use egui_md::{BlockKind, Command, ListBlock, ListBlockKind, MarkdownEditor, CALLOUTS};
+use egui_md::{BlockKind, Command, ListBlockKind, MarkdownEditor, CALLOUTS};
 
 macro_rules! icon {
     ($name:literal) => {
@@ -74,14 +74,10 @@ pub struct Asked {
     pub paste_plain: bool,
     pub paste: bool,
     pub pick_image: bool,
-    /// la fenêtre de réglage d'un bloc `[todo]` / `[done]` / `[mention]`
-    pub list_block: Option<ListBlock>,
-    /// la fenêtre « Tâche » (nouvelle, ou celle du caret)
-    pub task: bool,
 }
 
 /// Le menu du type de bloc (titres, paragraphe, blocs à insérer).
-pub fn block_menu(ui: &mut Ui, ed: &mut MarkdownEditor, asked: &mut Asked) {
+pub fn block_menu(ui: &mut Ui, ed: &mut MarkdownEditor) {
     let kind = ed.block_kind();
     for n in 1..=6u8 {
         if item(ui, kind == BlockKind::Heading(n), &format!("Titre {n}"), Some(shortcut(&n.to_string()))) {
@@ -120,9 +116,7 @@ pub fn block_menu(ui: &mut Ui, ed: &mut MarkdownEditor, asked: &mut Asked) {
     for (kind, label) in [(ListBlockKind::Todo, "Tâches à faire…"), (ListBlockKind::Done, "Tâches terminées…"), (ListBlockKind::Mention, "Mentions…")] {
         let on = here.as_ref().is_some_and(|b| b.kind == kind);
         if item(ui, on, label, None) {
-            let mut b = here.clone().unwrap_or_default();
-            b.kind = kind;
-            asked.list_block = Some(b);
+            ed.open_list_block_dialog(kind);
         }
     }
     if item(ui, false, "Ligne horizontale", None) {
@@ -131,7 +125,7 @@ pub fn block_menu(ui: &mut Ui, ed: &mut MarkdownEditor, asked: &mut Asked) {
 }
 
 /// Le menu des listes.
-fn list_menu(ui: &mut Ui, ed: &mut MarkdownEditor, asked: &mut Asked) {
+fn list_menu(ui: &mut Ui, ed: &mut MarkdownEditor) {
     let kind = ed.block_kind();
     for (src, label, k) in
         [(LIST_ORDERED, "Liste numérotée", BlockKind::Numbered), (LIST, "Liste à puces", BlockKind::Bullet), (LIST_CHECKS, "Liste de tâches", BlockKind::Task)]
@@ -149,7 +143,7 @@ fn list_menu(ui: &mut Ui, ed: &mut MarkdownEditor, asked: &mut Asked) {
         .frame_when_inactive(false)
         .min_size(Vec2::new(180.0, 0.0));
     if ui.add(b).on_hover_text("Dates, récurrence, priorité, dépendances").clicked() {
-        asked.task = true;
+        ed.open_task_dialog();
         ui.close();
     }
 }
@@ -230,7 +224,7 @@ pub fn show(ctx: &egui::Context, ed: &mut MarkdownEditor) -> Asked {
                     ui.horizontal(|ui| {
                         let label = ed.block_kind().label();
                         let title = Button::new(RichText::new(format!("{label}  ▾")).size(13.0)).frame_when_inactive(false).min_size(Vec2::new(0.0, 30.0));
-                        egui::containers::menu::MenuButton::from_button(title).ui(ui, |ui| block_menu(ui, ed, &mut asked));
+                        egui::containers::menu::MenuButton::from_button(title).ui(ui, |ui| block_menu(ui, ed));
                         divider(ui);
                         if tool(ui, BOLD, &format!("Gras ({})", shortcut("B"))) {
                             ed.run(Command::Bold);
@@ -252,7 +246,7 @@ pub fn show(ctx: &egui::Context, ed: &mut MarkdownEditor) -> Asked {
                             ed.run(Command::SetBlock(BlockKind::Quote));
                         }
                         let lists = Button::image_and_text(tinted(ui, LIST, 17.0), RichText::new("▾").size(10.0)).frame_when_inactive(false).min_size(Vec2::new(0.0, 30.0));
-                        egui::containers::menu::MenuButton::from_button(lists).ui(ui, |ui| list_menu(ui, ed, &mut asked));
+                        egui::containers::menu::MenuButton::from_button(lists).ui(ui, |ui| list_menu(ui, ed));
                         divider(ui);
                         let more = Button::image(tinted(ui, MORE, 17.0)).frame_when_inactive(false).min_size(Vec2::splat(30.0));
                         egui::containers::menu::MenuButton::from_button(more).ui(ui, |ui| more_menu(ui, ed, &mut asked));

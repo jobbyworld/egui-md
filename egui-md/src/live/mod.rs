@@ -7,8 +7,11 @@
 //! mise en page (virtualisée), l'entrée (souris, clavier, IME, presse-papiers) et le rendu.
 
 mod actions;
-pub use actions::{CALLOUTS, Command, Request};
+pub use actions::{CALLOUTS, Command};
+use actions::Request;
 mod complete;
+mod list_dialog;
+mod task_dialog;
 mod search;
 mod snippets;
 mod layout;
@@ -48,8 +51,6 @@ pub struct Output {
     pub wikilink_clicked: Option<String>,
     /// mention cliquée (`@joachim` → `joachim`, `@[Jean Dupont]` → `Jean Dupont`)
     pub mention_clicked: Option<String>,
-    /// une fenêtre de saisie que l'hôte peut ouvrir (bloc inséré par le menu `/`, tâche à éditer)
-    pub request: Option<Request>,
 }
 
 /// Clé de validité d'une mise en page : texte, sélection, révélation, largeur, thème, numéros de titres.
@@ -142,8 +143,10 @@ pub struct MarkdownEditor {
     task_menu: Option<(usize, Pos2)>,
     /// rendre le focus à la prochaine frame (après une commande de l'hôte)
     want_focus: bool,
-    /// demande à l'hôte, rendue par la prochaine [`Output`]
+    /// fenêtre de saisie demandée pendant ce rendu (ouverte à la fin du rendu)
     request: Option<Request>,
+    /// fenêtre de saisie ouverte (tâche, bloc de liste)
+    dialog: Option<Dialog>,
 }
 
 /// Largeur de la marge des numéros de titres et des chevrons de repli.
@@ -222,6 +225,7 @@ impl MarkdownEditor {
             task_menu: None,
             want_focus: false,
             request: None,
+            dialog: None,
         }
     }
 
@@ -330,8 +334,10 @@ impl MarkdownEditor {
     }
 
     /// Menu `/` en début de ligne : insère un titre, une liste, un bloc de code, une table…
-    /// Une fenêtre de saisie des tâches chez l'hôte : clic sur une pastille (📅, 🔁…), « Modifier la tâche… » au clic
-    /// droit d'une case et « Tâche… » dans le menu `/` donnent [`Output::request`] ([`Request::Task`]).
+    /// La fenêtre « Tâche » de l'éditeur (dates en mots ou au calendrier, récurrence, priorité, dépendances) : un clic
+    /// sur une pastille (📅, 🔁…) l'ouvre sur ce champ, « Modifier la tâche… » au clic droit d'une case et « Tâche… »
+    /// au menu `/` l'ouvrent en entier ; un bloc `[todo]` / `[done]` / `[mention]` choisi au menu `/` ouvre ses réglages.
+    /// Ce qu'elles écrivent arrive dans [`Output::changed`]. Voir aussi [`Self::open_task_dialog`].
     pub fn set_task_editor(&mut self, on: bool) {
         self.opts.task_editor = on;
         self.lay = None;
@@ -688,6 +694,8 @@ impl MarkdownEditor {
     }
 
     fn show_flow_inner(&mut self, ui: &mut Ui) -> Output {
+        // la fenêtre de saisie d'abord : ce qu'elle écrit compte dans `changed` de ce rendu
+        self.dialog_ui(ui.ctx());
         #[cfg(feature = "svg-text")]
         crate::svgtext::install(ui.ctx());
         if !self.bar_drawn {
@@ -716,9 +724,14 @@ impl MarkdownEditor {
         let clip = ui.clip_rect();
         let visible = (clip.min.y - origin.y - 50.0)..(clip.max.y - origin.y + 50.0);
         // une commande de l'hôte (barre d'outils, menu) rend le focus à l'éditeur
-        if std::mem::take(&mut self.want_focus) {
+        // (pas tant qu'une fenêtre de saisie est ouverte : elle le rendra en se fermant)
+        if self.dialog.is_none() && std::mem::take(&mut self.want_focus) {
             ui.memory_mut(|m| m.request_focus(id));
             self.scroll_caret = true;
+        }
+        // une fenêtre de saisie ouverte garde le clavier
+        if self.dialog.is_some() && ui.memory(|m| m.has_focus(id)) {
+            ui.memory_mut(|m| m.surrender_focus(id));
         }
         let focused = ui.memory(|m| m.has_focus(id));
         let prev = self.lay.take();
@@ -957,11 +970,16 @@ impl MarkdownEditor {
         if let Some((u, w)) = self.pending_link.take() {
             if w { wikilink_clicked = Some(u) } else { link_clicked = Some(u) }
         }
+        // une fenêtre demandée (menu `/`, pastille, clic droit) : affichée dès la frame suivante
+        if let Some(r) = self.request.take() {
+            self.open_request(r);
+            ui.ctx().request_repaint();
+        }
         let mention_clicked = link_clicked.as_deref().and_then(|u| u.strip_prefix(layout::MENTION_PREFIX)).map(str::to_string);
         if mention_clicked.is_some() {
             link_clicked = None;
         }
-        Output { changed, response: resp, link_clicked, wikilink_clicked, mention_clicked, request: self.request.take() }
+        Output { changed, response: resp, link_clicked, wikilink_clicked, mention_clicked }
     }
 
     /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
@@ -1898,6 +1916,68 @@ impl MarkdownEditor {
             self.task_menu = None;
         } else if ui.input(|i| i.key_pressed(Key::Escape)) || (outside && !just_opened) {
             self.task_menu = None;
+        }
+    }
+}
+
+/// Fenêtre de saisie de l'éditeur (avec [`MarkdownEditor::set_task_editor`]).
+#[allow(clippy::large_enum_variant)]
+enum Dialog {
+    Task(task_dialog::TaskDialog),
+    List(list_dialog::ListDialog),
+}
+
+impl MarkdownEditor {
+    /// Ouvre la fenêtre « Tâche » : la tâche de la ligne du caret, ou une nouvelle (insérée là à la validation).
+    pub fn open_task_dialog(&mut self) {
+        let draft = self.task();
+        self.dialog = Some(Dialog::Task(task_dialog::TaskDialog::new(self, draft, None)));
+    }
+
+    /// Ouvre la fenêtre de réglage d'un bloc `[todo]` / `[done]` / `[mention]` : celui de la ligne du caret (avec ce
+    /// type), ou un nouveau.
+    pub fn open_list_block_dialog(&mut self, kind: md_core::live::blocks::ListBlockKind) {
+        let mut b = self.list_block().unwrap_or_default();
+        b.kind = kind;
+        self.dialog = Some(Dialog::List(list_dialog::ListDialog::new(b, self)));
+    }
+
+    /// Une fenêtre de saisie est ouverte (l'hôte peut suspendre ses raccourcis).
+    pub fn is_dialog_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    fn open_request(&mut self, r: Request) {
+        let d = match r {
+            Request::ListBlock(b) => Dialog::List(list_dialog::ListDialog::new(b, self).inserted()),
+            Request::Task { draft, field } => {
+                // « Tâche… » du menu `/` : la ligne `- [ ] ` vient d'être écrite, c'est une nouvelle tâche
+                let draft = Some(draft).filter(|d| !d.text.trim().is_empty() || field.is_some());
+                Dialog::Task(task_dialog::TaskDialog::new(self, draft, field))
+            }
+        };
+        self.dialog = Some(d);
+    }
+
+    fn dialog_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.dialog.take() else { return };
+        let done = match &mut d {
+            Dialog::Task(t) => t.show(ctx, self).is_some(),
+            Dialog::List(l) => match l.show(ctx) {
+                None => false,
+                Some(answer) => {
+                    if let Some(b) = answer {
+                        self.run(Command::SetListBlock(b));
+                    }
+                    true
+                }
+            },
+        };
+        if done {
+            self.want_focus = true;
+            self.lay = None;
+        } else {
+            self.dialog = Some(d);
         }
     }
 }

@@ -1,10 +1,13 @@
 //! La fenêtre de réglage d'un bloc `[todo]` / `[done]` / `[mention]` : ce qu'il liste, la section, les étiquettes et
 //! les personnes (proposées depuis le document), et la ligne Markdown qui en sort.
 
-use eframe::egui::{self, Button, RichText};
-use egui_md::{ListBlock, ListBlockKind, MarkdownEditor, MentionScope};
+use egui::{Button, RichText};
+use md_core::live::blocks::{ListBlock, ListBlockKind};
+use md_core::live::syntax::MentionScope;
 
-pub struct Dialog {
+use super::MarkdownEditor;
+
+pub(crate) struct ListDialog {
     block: ListBlock,
     /// le caret est sur un bloc : on le modifie au lieu d'en insérer un
     editing: bool,
@@ -34,8 +37,8 @@ fn toggle(list: &mut Vec<String>, v: &str) {
     }
 }
 
-impl Dialog {
-    pub fn new(block: ListBlock, ed: &mut MarkdownEditor) -> Self {
+impl ListDialog {
+    pub(crate) fn new(block: ListBlock, ed: &mut MarkdownEditor) -> Self {
         let editing = ed.list_block().is_some();
         let mut known_tags = vec![];
         for t in ed.tasks() {
@@ -62,13 +65,13 @@ impl Dialog {
     }
 
     /// Le bloc vient d'être écrit (menu « / ») : le bouton dit « Insérer », et Annuler le garde tel quel.
-    pub fn inserted(mut self) -> Self {
+    pub(crate) fn inserted(mut self) -> Self {
         self.editing = false;
         self
     }
 
     /// `None` : toujours ouverte ; `Some(None)` : annulée ; `Some(Some(bloc))` : à écrire.
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<Option<ListBlock>> {
+    pub(crate) fn show(&mut self, ctx: &egui::Context) -> Option<Option<ListBlock>> {
         let mut answer = None;
         let b = &mut self.block;
         let title = match b.kind {
