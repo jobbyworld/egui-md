@@ -12,7 +12,8 @@ et inclusions tant que le caret n'y est pas.
 - `egui-md-pdf` : l'export PDF — le rendu de l'éditeur hors écran, en pages, avec couverture, table des matières,
   signets et liens (`egui_md_pdf::build`, ou `cargo run -p egui-md-pdf --example md2pdf -- note.md --sommaire`).
 - `egui-md-app` : un éditeur Markdown complet sur ces crates — fichiers et récents, barre de mise en forme flottante
-  (type de bloc, gras, italique, code, lien, image, citation, listes, alertes…), export PDF (`cargo run -p egui-md-app [note.md]`).
+  (type de bloc, gras, italique, code, lien, image, citation, listes, alertes…), export PDF (`cargo run -p egui-md-app [note.md]`) ; sous Linux, `egui-md-app/install-linux.sh` l'installe dans `~/.local`
+  (menu, icône, « Ouvrir avec » pour les `.md`, épinglage à la barre des tâches ; `--uninstall` pour le retirer).
 
 ## Utilisation
 
