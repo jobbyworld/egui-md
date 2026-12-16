@@ -1045,6 +1045,7 @@ dependencies = [
  "emojis",
  "md-core",
  "mermaid-svg",
+ "png",
  "resvg",
  "rfd",
  "syntect",

@@ -10,6 +10,9 @@
 //! ```
 
 mod a11y;
+/// Les images et fichiers collés ou déposés : enregistrer, copier, écrire le lien.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod attach;
 mod code;
 mod floating_toc;
 mod live;
@@ -22,7 +25,7 @@ mod table;
 mod theme;
 
 pub use floating_toc::{FloatingToc, TocItem};
-pub use live::{CALLOUTS, Command, MarkdownEditor, Output};
+pub use live::{CALLOUTS, Command, MarkdownEditor, Output, plain_text};
 pub use md_core::live::blocks::{BlockKind, ListBlock, ListBlockKind};
 pub use md_core::live::syntax::MentionScope;
 pub use md_core::live::taskdraft::{Repeat, RepeatUnit, TaskDraft};

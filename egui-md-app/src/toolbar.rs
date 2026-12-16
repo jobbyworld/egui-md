@@ -161,7 +161,7 @@ fn more_menu(ui: &mut Ui, ed: &mut MarkdownEditor, asked: &mut Asked) {
             asked.copy = Some(ed.selected_text().to_string());
         }
         if item(ui, false, "Copier comme texte brut", None) {
-            asked.copy = Some(plain(ed.selected_text()));
+            asked.copy = Some(egui_md::plain_text(ed.selected_text()));
         }
         if item(ui, false, "Coller comme texte brut", None) {
             asked.paste_plain = true;
@@ -184,99 +184,6 @@ fn more_menu(ui: &mut Ui, ed: &mut MarkdownEditor, asked: &mut Asked) {
     if item(ui, false, "Masquer la barre d'outils", Some(shortcut("\\"))) {
         asked.hide = true;
     }
-}
-
-/// Une entrée du menu contextuel : icône (ou retrait), raccourci, grisée quand elle ne s'applique pas.
-fn ctx_item(ui: &mut Ui, enabled: bool, src: Option<ImageSource<'static>>, label: &str, keys: Option<String>) -> bool {
-    let mut b = match src {
-        Some(src) => Button::image_and_text(tinted(ui, src, 16.0), label),
-        None => Button::new(format!("      {label}")),
-    }
-    .frame_when_inactive(false)
-    .min_size(Vec2::new(220.0, 0.0));
-    if let Some(k) = keys {
-        b = b.shortcut_text(RichText::new(k).weak());
-    }
-    let clicked = ui.add_enabled(enabled, b).clicked();
-    if clicked {
-        ui.close();
-    }
-    clicked
-}
-
-/// Le menu du clic droit dans le document : historique, presse-papiers, sélection, mise en forme, insertion.
-pub fn context_menu(ui: &mut Ui, ed: &mut MarkdownEditor, asked: &mut Asked) {
-    let has_sel = !ed.selected_text().is_empty();
-    let shift = |k: &str| shortcut(&format!("⇧{k}")).replace("⌘⇧", "⇧⌘");
-    if ctx_item(ui, ed.can_undo(), None, "Annuler", Some(shortcut("Z"))) {
-        ed.run(Command::Undo);
-    }
-    if ctx_item(ui, ed.can_redo(), None, "Rétablir", Some(shift("Z"))) {
-        ed.run(Command::Redo);
-    }
-    ui.separator();
-    if ctx_item(ui, has_sel, None, "Couper", Some(shortcut("X"))) {
-        asked.copy = Some(ed.selected_text().to_string());
-        ed.run(Command::InsertText(String::new()));
-    }
-    if ctx_item(ui, has_sel, Some(COPY), "Copier", Some(shortcut("C"))) {
-        asked.copy = Some(ed.selected_text().to_string());
-    }
-    if ctx_item(ui, true, Some(PASTE), "Coller", Some(shortcut("V"))) {
-        asked.paste = true;
-    }
-    ui.menu_button("      Copier / Coller comme…", |ui| {
-        if ctx_item(ui, has_sel, None, "Copier comme texte brut", None) {
-            asked.copy = Some(plain(ed.selected_text()));
-        }
-        if ctx_item(ui, true, None, "Coller comme texte brut", None) {
-            asked.paste_plain = true;
-        }
-    });
-    if ctx_item(ui, true, None, "Tout sélectionner", Some(shortcut("A"))) {
-        ed.run(Command::SelectAll);
-    }
-    ui.separator();
-    ui.menu_button("      Mise en forme", |ui| {
-        if ctx_item(ui, true, Some(BOLD), "Gras", Some(shortcut("B"))) {
-            ed.run(Command::Bold);
-        }
-        if ctx_item(ui, true, Some(ITALIC), "Italique", Some(shortcut("I"))) {
-            ed.run(Command::Italic);
-        }
-        if ctx_item(ui, true, Some(STRIKE), "Barrer", Some(shift("X"))) {
-            ed.run(Command::Strikethrough);
-        }
-        if ctx_item(ui, true, Some(HIGHLIGHT), "Surligner", Some(shift("H"))) {
-            ed.run(Command::Highlight);
-        }
-        if ctx_item(ui, true, Some(CODE), "Code", Some(shortcut("E"))) {
-            ed.run(Command::InlineCode);
-        }
-        ui.separator();
-        if ctx_item(ui, true, Some(ERASER), "Supprimer formatage", None) {
-            ed.run(Command::ClearFormatting);
-        }
-    });
-    if ctx_item(ui, true, Some(LINK), "Lien", Some(shortcut("K"))) {
-        ed.run(Command::Link);
-    }
-    if ctx_item(ui, true, Some(IMAGE), "Image…", None) {
-        asked.pick_image = true;
-    }
-    ui.menu_button("      Bloc", |ui| block_menu(ui, ed));
-    ui.separator();
-    if ctx_item(ui, true, Some(TRASH), "Supprimer le bloc", None) {
-        ed.run(Command::DeleteBlock);
-    }
-}
-
-/// Le texte d'un Markdown sans sa mise en forme inline (gras, liens…) : celui de « Copier comme texte brut ».
-pub fn plain(markdown: &str) -> String {
-    let mut ed = egui_md::MarkdownEditor::new(markdown);
-    ed.run(Command::SelectAll);
-    ed.run(Command::ClearFormatting);
-    ed.text().to_string()
 }
 
 /// Un bouton d'icône de la barre.

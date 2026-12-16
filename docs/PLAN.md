@@ -108,9 +108,13 @@ Reste : barre de menus native macOS (`muda`), paquet `.app` / icône, palette de
 plusieurs onglets ou fenêtres, barre flottante sur la sélection.
 
 **Menu contextuel, coller, déposer** (LIVRÉ 2026-12-16) :
-- Clic droit dans le document (`toolbar::context_menu`) : annuler / rétablir, couper, copier, coller, copier / coller comme ▸
-  (texte brut), tout sélectionner, mise en forme ▸, lien, image…, bloc ▸, supprimer le bloc. Le clic droit hors de la
-  sélection y met le caret ; les cases à cocher et les tableaux gardent leur menu (`is_task_menu_open()`).
+- Clic droit dans le document, dans la bibliothèque (`set_context_menu(true)`, `live/context_menu.rs`) : annuler /
+  rétablir, couper, copier, coller (`ViewportCommand::RequestPaste`), copier / coller comme ▸ (texte brut), tout
+  sélectionner, mise en forme ▸, lien, image… (`set_image_picker(true)` → `Output::pick_image`), bloc ▸, supprimer le
+  bloc. Le clic droit hors de la sélection y met le caret ; les cases à cocher et les tableaux gardent leur menu.
+- Dans la bibliothèque aussi : `Output::pasted_image` (⌘V d'une image), `pasted_files` (URI `file://`),
+  `dropped_files` (déposés sur l'éditeur), `insert_on_own_line`, et le module `attach` (enregistrer le PNG dans
+  `images/`, copier une image venue d'ailleurs, écrire le lien) ; l'hôte choisit le dossier.
 - Coller (⌘V et menus, `paste.rs`) : une image du presse-papiers est enregistrée en PNG dans `images/collage-<date>.png`
   à côté du document ; des fichiers copiés (gestionnaire de fichiers) deviennent `![…](…)` ou `[…](…)`, relatifs au
   dossier du document, une image venue d'ailleurs copiée dans `images/` ; « Copier l'image » d'un navigateur (l'image et
