@@ -10,6 +10,8 @@ mod actions;
 pub use actions::{CALLOUTS, Command};
 use actions::Request;
 mod complete;
+mod context_menu;
+pub use context_menu::plain_text;
 mod list_dialog;
 mod task_dialog;
 mod search;
@@ -51,6 +53,15 @@ pub struct Output {
     pub wikilink_clicked: Option<String>,
     /// mention cliquée (`@joachim` → `joachim`, `@[Jean Dupont]` → `Jean Dupont`)
     pub mention_clicked: Option<String>,
+    /// une image collée (⌘V, « Coller » du menu) : à l'hôte de l'enregistrer et d'insérer son lien
+    /// (`attach::save_image`, `attach::markdown_for`, [`MarkdownEditor::insert_on_own_line`])
+    pub pasted_image: Option<std::sync::Arc<egui::ColorImage>>,
+    /// des fichiers collés (un texte fait d'URI `file://`) : à l'hôte d'insérer leurs liens (`attach::markdown_for`)
+    pub pasted_files: Vec<std::path::PathBuf>,
+    /// des fichiers déposés sur l'éditeur (`dropped_files` d'egui, le pointeur sur l'éditeur)
+    pub dropped_files: Vec<std::path::PathBuf>,
+    /// « Image… » choisi dans le menu contextuel ([`MarkdownEditor::set_image_picker`]) : l'hôte ouvre son sélecteur
+    pub pick_image: bool,
 }
 
 /// Clé de validité d'une mise en page : texte, sélection, révélation, largeur, thème, numéros de titres.
@@ -147,6 +158,17 @@ pub struct MarkdownEditor {
     request: Option<Request>,
     /// fenêtre de saisie ouverte (tâche, bloc de liste)
     dialog: Option<Dialog>,
+    /// le menu du clic droit ([`MarkdownEditor::set_context_menu`])
+    context_menu: bool,
+    /// « Image… » dans le menu du clic droit
+    image_picker: bool,
+    /// « Coller comme texte brut » : le prochain collage perd sa mise en forme
+    paste_plain: bool,
+    // ce que ce rendu rend à l'hôte (voir `Output`)
+    pick_image: bool,
+    pasted_image: Option<std::sync::Arc<egui::ColorImage>>,
+    pasted_files: Vec<std::path::PathBuf>,
+    dropped_files: Vec<std::path::PathBuf>,
 }
 
 /// Largeur de la marge des numéros de titres et des chevrons de repli.
@@ -226,6 +248,13 @@ impl MarkdownEditor {
             want_focus: false,
             request: None,
             dialog: None,
+            context_menu: false,
+            image_picker: false,
+            paste_plain: false,
+            pick_image: false,
+            pasted_image: None,
+            pasted_files: vec![],
+            dropped_files: vec![],
         }
     }
 
@@ -344,6 +373,29 @@ impl MarkdownEditor {
             self.opts.task_editor = on;
             self.lay = None;
         }
+    }
+
+    /// Le menu du clic droit dans le document : annuler / rétablir, couper, copier, coller (aussi en texte brut),
+    /// tout sélectionner, mise en forme, lien, type de bloc, supprimer le bloc. Coller passe par le presse-papiers
+    /// du système (`ViewportCommand::RequestPaste`). Les cases à cocher et les tableaux gardent leur menu.
+    pub fn set_context_menu(&mut self, on: bool) {
+        self.context_menu = on;
+    }
+
+    /// « Image… » dans le menu du clic droit : son choix arrive dans [`Output::pick_image`] (l'hôte ouvre son
+    /// sélecteur de fichier).
+    pub fn set_image_picker(&mut self, on: bool) {
+        self.image_picker = on;
+    }
+
+    /// Insère un texte sur sa propre ligne (une image) : un saut de ligne avant ou après la sélection s'il manque,
+    /// pour qu'il ne se colle pas au texte voisin (`![…](…)# Titre`).
+    pub fn insert_on_own_line(&mut self, text: &str) {
+        let (t, sel) = (&self.doc.text, self.doc.sel);
+        let (a, b) = (sel.min(), sel.max());
+        let before = if a == 0 || t[..a].ends_with('\n') { "" } else { "\n" };
+        let after = if b == t.len() || t[b..].starts_with('\n') { "" } else { "\n" };
+        self.run(Command::InsertText(format!("{before}{text}{after}")));
     }
 
     pub fn set_slash_menu(&mut self, on: bool) {
@@ -887,9 +939,21 @@ impl MarkdownEditor {
             ui.memory_mut(|m| m.request_focus(id));
         }
         self.task_menu_ui(ui, id, &th, now);
+        if self.context_menu && self.task_menu.is_none() && self.dialog.is_none() {
+            resp.context_menu(|ui| self.context_menu_ui(ui));
+        }
 
         // ---------------- clavier / IME / presse-papiers
         let focused = ui.memory(|m| m.has_focus(id));
+        // des fichiers déposés : sur l'éditeur (ou sans position du pointeur, l'éditeur ayant le focus)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dropped: Vec<std::path::PathBuf> =
+                ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+            if !dropped.is_empty() && (resp.contains_pointer() || (focused && ui.input(|i| i.pointer.hover_pos().is_none()))) {
+                self.dropped_files = dropped;
+            }
+        }
         if focused {
             // l'éditeur se déclare comme champ de saisie : `ctx.text_edit_focused()` est vrai pour l'hôte
             // (raccourcis globaux comme Échap = fermer, qui ne doivent pas agir pendant la frappe)
@@ -931,7 +995,20 @@ impl MarkdownEditor {
                             self.doc.insert("", EditKind::Other, now);
                         }
                     }
-                    Event::Paste(s) => self.doc.insert(&s.replace("\r\n", "\n"), EditKind::Other, now),
+                    Event::Paste(s) => {
+                        let plain = std::mem::take(&mut self.paste_plain);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if !plain && let Some(files) = crate::attach::files_in_text(&s) {
+                            self.pasted_files = files;
+                            continue;
+                        }
+                        let s = if plain { plain_text(&s) } else { s };
+                        self.doc.insert(&s.replace("\r\n", "\n"), EditKind::Other, now);
+                    }
+                    Event::PasteImage(img) => {
+                        self.paste_plain = false;
+                        self.pasted_image = Some(img);
+                    }
                     Event::Ime(ime) => self.ime(ime, now),
                     Event::Key { key, pressed: true, modifiers, .. } => moved |= self.on_key(lay, key, modifiers, mac, now),
                     _ => {}
@@ -1007,7 +1084,17 @@ impl MarkdownEditor {
         if mention_clicked.is_some() {
             link_clicked = None;
         }
-        Output { changed, response: resp, link_clicked, wikilink_clicked, mention_clicked }
+        Output {
+            changed,
+            response: resp,
+            link_clicked,
+            wikilink_clicked,
+            mention_clicked,
+            pasted_image: self.pasted_image.take(),
+            pasted_files: std::mem::take(&mut self.pasted_files),
+            dropped_files: std::mem::take(&mut self.dropped_files),
+            pick_image: std::mem::take(&mut self.pick_image),
+        }
     }
 
     /// Rendu en lecture seule de tout le document (sans virtualisation ni syntaxe révélée), à la largeur
