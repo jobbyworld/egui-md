@@ -1060,7 +1060,12 @@ dependencies = [
  "egui-md-pdf",
  "egui_extras",
  "image",
+ "libc",
+ "raw-window-handle",
  "rfd",
+ "ureq",
+ "wayland-backend",
+ "wayland-client",
 ]
 
 [[package]]
