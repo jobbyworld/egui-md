@@ -18,3 +18,12 @@ egui_extras = { version = "0.38", default-features = false, features = ["file", 
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 rfd = "0.18"
 arboard = "3"
+# télécharger une image glissée depuis un navigateur
+ureq = "3"
+
+# le glisser-déposer sous Wayland (winit 0.30 ne le gère qu'en X11)
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
+libc = "0.2"

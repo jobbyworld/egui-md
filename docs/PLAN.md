@@ -107,6 +107,28 @@ bibliothèque : `MarkdownEditor::run(Command)`, `block_kind()`, `md_core::live::
 Reste : barre de menus native macOS (`muda`), paquet `.app` / icône, palette de commandes ⌘K, recherche dans le menu,
 plusieurs onglets ou fenêtres, barre flottante sur la sélection.
 
+**Menu contextuel, coller, déposer** (LIVRÉ 2026-12-16) :
+- Clic droit dans le document (`toolbar::context_menu`) : annuler / rétablir, couper, copier, coller, copier / coller comme ▸
+  (texte brut), tout sélectionner, mise en forme ▸, lien, image…, bloc ▸, supprimer le bloc. Le clic droit hors de la
+  sélection y met le caret ; les cases à cocher et les tableaux gardent leur menu (`is_task_menu_open()`).
+- Coller (⌘V et menus, `paste.rs`) : une image du presse-papiers est enregistrée en PNG dans `images/collage-<date>.png`
+  à côté du document ; des fichiers copiés (gestionnaire de fichiers) deviennent `![…](…)` ou `[…](…)`, relatifs au
+  dossier du document, une image venue d'ailleurs copiée dans `images/` ; « Copier l'image » d'un navigateur (l'image et
+  son adresse) colle l'image. Une image va sur sa propre ligne. Document jamais enregistré : « Enregistrer sous » d'abord.
+- Déposer : comme coller (un `.md` seul s'ouvre). Sous Wayland, winit 0.30 ne gère pas le glisser-déposer : `dnd.rs`
+  écoute le `wl_data_device` sur la connexion de la fenêtre (fichiers, image d'un navigateur —
+  `application/octet-stream;name=…` —, adresse téléchargée par `ureq`, texte). `EGUI_MD_DND_DEBUG=1` : ce que le
+  compositeur envoie.
+- **À FAIRE : réglages des images collées / déposées** (demandé 2026-12-16) :
+  - l'emplacement par défaut (aujourd'hui `images/` à côté du document ; `assets/`, le dossier du document, un dossier
+    commun du coffre…) ;
+  - le comportement voulu pour une image du web : garder le lien web, toujours télécharger l'image, ou l'enregistrer à
+    côté du document ;
+  - document pas encore enregistré : aujourd'hui « Enregistrer sous » d'abord ; ou un dossier temporaire, puis
+    déplacer les images à l'enregistrement ;
+  - à l'enregistrement sous un autre dossier : déplacer (ou copier) les images et réécrire les liens, ou passer les
+    liens relatifs en absolus.
+
 ## Idées pour plus tard
 
 - **TOC éditable** : renommer un titre directement dans la table des matières (le texte du titre est modifié dans le document), éventuellement réorganiser/promouvoir/rétrograder les sections par glisser-déposer.

@@ -874,6 +874,18 @@ impl MarkdownEditor {
         {
             self.task_menu = Some((at, p));
         }
+        // clic droit ailleurs : le caret y va, sauf dans la sélection (que le menu contextuel de l'hôte garde)
+        if resp.secondary_clicked()
+            && self.task_menu.is_none()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let b = lay.src_at((p - origin).to_vec2());
+            if !self.doc.sel.range().contains(&b) {
+                self.doc.set_sel(Sel::caret(b));
+                self.doc.break_group();
+            }
+            ui.memory_mut(|m| m.request_focus(id));
+        }
         self.task_menu_ui(ui, id, &th, now);
 
         // ---------------- clavier / IME / presse-papiers
@@ -1961,6 +1973,16 @@ impl MarkdownEditor {
     /// Une fenêtre de saisie est ouverte (l'hôte peut suspendre ses raccourcis).
     pub fn is_dialog_open(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    /// L'éditeur a le focus clavier (un collage lui est destiné).
+    pub fn has_focus(&self, ctx: &egui::Context) -> bool {
+        self.widget_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
+    /// Le menu des états d'une case à cocher est ouvert (l'hôte n'ouvre pas alors son menu contextuel).
+    pub fn is_task_menu_open(&self) -> bool {
+        self.task_menu.is_some()
     }
 
     fn open_request(&mut self, r: Request) {

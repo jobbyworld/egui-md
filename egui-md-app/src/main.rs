@@ -2,7 +2,10 @@
 //!
 //! `cargo run -p egui-md-app [fichier.md]`
 
+#[cfg(target_os = "linux")]
+mod dnd;
 mod export;
+mod paste;
 mod toolbar;
 mod vault;
 
@@ -53,6 +56,13 @@ struct App {
     exporting: Option<export::Running>,
     toast: Option<Toast>,
     clipboard: Option<arboard::Clipboard>,
+    /// le glisser-déposer Wayland (winit ne le gère qu'en X11)
+    #[cfg(target_os = "linux")]
+    dnd: Option<dnd::Dnd>,
+    /// des données glissées survolent la fenêtre (Wayland)
+    drop_hover: bool,
+    /// les images glissées depuis un navigateur, en cours de téléchargement
+    downloads: Vec<paste::Download>,
     /// le titre de la fenêtre envoyé en dernier
     title: String,
 }
@@ -92,6 +102,10 @@ impl App {
             exporting: None,
             toast: None,
             clipboard: arboard::Clipboard::new().ok(),
+            #[cfg(target_os = "linux")]
+            dnd: dnd::start(cc),
+            drop_hover: false,
+            downloads: vec![],
             title: String::new(),
         };
         cc.egui_ctx.set_theme(app.theme);
@@ -117,6 +131,7 @@ impl App {
 
     /// Un nouvel éditeur pour ce texte, réglé et branché sur les notes du dossier.
     fn load(&mut self, path: Option<PathBuf>, text: String) {
+        let path = path.map(|p| std::path::absolute(&p).unwrap_or(p));
         let root = path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         self.vault.set_root(root);
         let mut ed = MarkdownEditor::new(&text);
@@ -239,17 +254,234 @@ impl App {
         }
         if let Some(p) = d.pick_file() {
             // relatif au dossier du document quand l'image est dessous
-            let shown = dir.as_ref().and_then(|d| p.strip_prefix(d).ok()).map_or_else(|| p.display().to_string(), |r| r.display().to_string());
-            let shown = shown.replace(' ', "%20");
-            let alt = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            self.ed.run(Command::InsertText(format!("![{alt}]({shown})")));
+            self.ed.run(Command::InsertText(paste::markdown_for(&p, dir.as_deref())));
         }
     }
 
-    fn paste(&mut self, plain: bool) {
-        if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
+    /// « Coller » des menus : des fichiers copiés, du texte, sinon une image (en texte brut : le texte seul).
+    fn paste(&mut self, ctx: &egui::Context, plain: bool) {
+        if !plain && let Some(files) = self.clipboard_files() {
+            return self.paste_files(ctx, files);
+        }
+        let text = self.clipboard.as_mut().and_then(|c| c.get_text().ok()).filter(|t| !t.is_empty());
+        // « Copier l'image » d'un navigateur : l'image et son adresse ; on colle l'image
+        if !plain && text.as_deref().is_some_and(|t| paste::lone_url(t).is_some())
+            && let Some(img) = self.clipboard.as_mut().and_then(|c| c.get_image().ok())
+        {
+            return self.paste_image(ctx, img.width, img.height, img.bytes.into_owned());
+        }
+        if let Some(text) = text {
             let text = if plain { toolbar::plain(&text) } else { text };
             self.ed.run(Command::InsertText(text));
+        } else if !plain && let Some(img) = self.clipboard.as_mut().and_then(|c| c.get_image().ok()) {
+            self.paste_image(ctx, img.width, img.height, img.bytes.into_owned());
+        }
+    }
+
+    /// Les fichiers copiés dans le gestionnaire de fichiers (liste d'URI du presse-papiers, ou texte de `file://`).
+    fn clipboard_files(&mut self) -> Option<Vec<PathBuf>> {
+        let c = self.clipboard.as_mut()?;
+        if let Ok(files) = c.get().file_list() {
+            let files: Vec<PathBuf> = files.into_iter().filter(|p| p.exists()).collect();
+            if !files.is_empty() {
+                return Some(files);
+            }
+        }
+        c.get_text().ok().and_then(|t| paste::files_in_text(&t))
+    }
+
+    /// Le dossier du document, après « Enregistrer sous » s'il n'a pas encore de fichier.
+    fn doc_dir(&mut self, ctx: &egui::Context, why: &str) -> Option<PathBuf> {
+        if self.path.is_none() {
+            self.say(ctx, format!("Enregistrez le document pour {why}"), None);
+            self.save_as(ctx);
+        }
+        self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf)
+    }
+
+    /// Une image sur sa propre ligne : un saut de ligne avant ou après la sélection s'il manque (sinon elle se
+    /// collerait au texte voisin, `![…](…)# Titre`).
+    fn as_block(&self, s: String) -> String {
+        let (t, sel) = (self.ed.text(), &self.ed.doc.sel);
+        let (a, b) = (sel.min(), sel.max());
+        let before = if a == 0 || t[..a].ends_with('\n') { "" } else { "\n" };
+        let after = if b == t.len() || t[b..].starts_with('\n') { "" } else { "\n" };
+        format!("{before}{s}{after}")
+    }
+
+    /// Une image collée : enregistrée en PNG dans `images/`, puis son lien au caret.
+    fn paste_image(&mut self, ctx: &egui::Context, width: usize, height: usize, rgba: Vec<u8>) {
+        let Some(dir) = self.doc_dir(ctx, "y coller une image") else { return };
+        match paste::save_image(width, height, rgba, &dir) {
+            Ok(p) => {
+                let text = self.as_block(paste::markdown_for(&p, Some(&dir)));
+                self.ed.run(Command::InsertText(text));
+                self.say(ctx, format!("Image enregistrée : {}", paste::link_path(&p, Some(&dir)).replace("%20", " ")), None);
+            }
+            Err(e) => self.say(ctx, format!("Image non collée : {e}"), None),
+        }
+    }
+
+    /// Des fichiers collés : un lien par fichier (une image venue d'ailleurs est copiée dans `images/`).
+    fn paste_files(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        let mut dir = self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        if dir.is_none() && files.iter().any(|p| paste::is_image(p)) {
+            dir = self.doc_dir(ctx, "y copier les images");
+        }
+        let (mut links, mut copied, mut failed) = (vec![], 0, None);
+        for p in files {
+            let p = match (&dir, paste::is_image(&p)) {
+                (Some(d), true) => match paste::bring_image(&p, d) {
+                    Ok(to) => {
+                        copied += usize::from(to != p);
+                        to
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        p
+                    }
+                },
+                _ => p,
+            };
+            links.push(paste::markdown_for(&p, dir.as_deref()));
+        }
+        let text = links.join("\n");
+        let text = if links.iter().any(|l| l.starts_with('!')) { self.as_block(text) } else { text };
+        self.ed.run(Command::InsertText(text));
+        if let Some(e) = failed {
+            self.say(ctx, format!("Copie d'image impossible : {e}"), None);
+        } else if copied > 0 {
+            let s = if copied > 1 { "s" } else { "" };
+            self.say(ctx, format!("{copied} image{s} copiée{s} dans « {} »", paste::IMAGES_DIR), None);
+        }
+    }
+
+    /// Une fenêtre de saisie est ouverte : un dépôt n'y a pas sa place.
+    fn busy(&self) -> bool {
+        self.ed.is_dialog_open() || self.export_open || self.pending.is_some()
+    }
+
+    /// Des fichiers déposés : un document Markdown s'ouvre, le reste devient des liens au caret.
+    fn drop_files(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        if self.busy() {
+            return;
+        }
+        let markdown = |p: &PathBuf| matches!(p.extension().and_then(|e| e.to_str()), Some("md" | "markdown" | "txt"));
+        if files.iter().all(markdown) {
+            self.request(Pending::Open(files.into_iter().next()));
+        } else {
+            self.paste_files(ctx, files);
+        }
+    }
+
+    /// Ce qu'apporte le glisser-déposer Wayland.
+    fn poll_dnd(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "linux")]
+        {
+            let got: Vec<dnd::Dropped> = self.dnd.as_ref().map(|d| d.rx.try_iter().collect()).unwrap_or_default();
+            for d in got {
+                match d {
+                    dnd::Dropped::Hover(on) => self.drop_hover = on,
+                    dnd::Dropped::Files(files) => self.drop_files(ctx, files),
+                    _ if self.busy() => {}
+                    dnd::Dropped::Text(text) => self.ed.run(Command::InsertText(text)),
+                    dnd::Dropped::Image { stem, ext, bytes } => {
+                        let Some(dir) = self.doc_dir(ctx, "y déposer une image") else { continue };
+                        match paste::save_bytes(&dir, &stem, &ext, &bytes) {
+                            Ok(p) => {
+                                let text = self.as_block(paste::markdown_for(&p, Some(&dir)));
+                                self.ed.run(Command::InsertText(text));
+                                self.say(ctx, format!("Image enregistrée : {}", paste::link_path(&p, Some(&dir)).replace("%20", " ")), None);
+                            }
+                            Err(e) => self.say(ctx, format!("Image non enregistrée : {e}"), None),
+                        }
+                    }
+                    dnd::Dropped::Urls(urls) => {
+                        let Some(dir) = self.doc_dir(ctx, "y déposer une image") else { continue };
+                        self.say(ctx, "Téléchargement de l'image…", None);
+                        for url in urls {
+                            self.downloads.push(paste::download(url, dir.clone(), ctx.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = ctx;
+    }
+
+    /// Les téléchargements terminés : l'image (ou un lien) au caret.
+    fn poll_downloads(&mut self, ctx: &egui::Context) {
+        let mut done = vec![];
+        self.downloads.retain(|d| match d.0.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        let dir = self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        for r in done {
+            match r {
+                Ok(paste::Fetched::Image(p)) => {
+                    let text = self.as_block(paste::markdown_for(&p, dir.as_deref()));
+                    self.ed.run(Command::InsertText(text));
+                    self.say(ctx, format!("Image enregistrée : {}", paste::link_path(&p, dir.as_deref()).replace("%20", " ")), None);
+                }
+                Ok(paste::Fetched::Link(url)) => self.ed.run(Command::InsertText(format!("<{url}>"))),
+                Err(e) => self.say(ctx, format!("Téléchargement impossible : {e}"), None),
+            }
+        }
+    }
+
+    /// Ctrl+V dans l'éditeur : une image ou des fichiers copiés passent par l'application (le texte reste à
+    /// l'éditeur). Avant [`MarkdownEditor::show`], qui ne verrait que leur texte.
+    fn intercept_paste(&mut self, ctx: &egui::Context) {
+        if !self.ed.has_focus(ctx) || self.ed.is_dialog_open() || self.export_open || self.pending.is_some() {
+            return;
+        }
+        let (text, image) = ctx.input(|i| {
+            let text = i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(t) => Some(t.clone()),
+                _ => None,
+            });
+            let image = i.events.iter().find_map(|e| match e {
+                egui::Event::PasteImage(img) => Some(img.clone()),
+                _ => None,
+            });
+            (text, image)
+        });
+        let files = if text.is_some() { self.clipboard_files() } else { None };
+        // une adresse seule avec une image à côté (« Copier l'image » d'un navigateur) : l'image
+        let mut image = image.map(|img| (img.resolution()[0], img.resolution()[1], img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect::<Vec<u8>>()));
+        if files.is_none() && image.is_none() && text.as_deref().is_some_and(|t| paste::lone_url(t).is_some()) {
+            image = self.clipboard.as_mut().and_then(|c| c.get_image().ok()).map(|i| (i.width, i.height, i.bytes.into_owned()));
+        }
+        if files.is_none() && image.is_none() {
+            return;
+        }
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))));
+        if let Some(files) = files {
+            self.paste_files(ctx, files);
+        } else if let Some((w, h, rgba)) = image {
+            self.paste_image(ctx, w, h, rgba);
+        }
+    }
+
+    /// Ce que la barre ou le menu contextuel demandent à l'application.
+    fn handle(&mut self, ctx: &egui::Context, asked: toolbar::Asked) {
+        if asked.hide {
+            self.toolbar = false;
+        }
+        if let Some(text) = asked.copy {
+            ctx.copy_text(text);
+        }
+        if asked.paste || asked.paste_plain {
+            self.paste(ctx, asked.paste_plain);
+        }
+        if asked.pick_image {
+            self.pick_image();
         }
     }
 
@@ -463,12 +695,16 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
+        self.intercept_paste(&ctx);
 
-        // un fichier déposé sur la fenêtre s'ouvre
-        if let Some(p) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| Some(f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty())))
-            && matches!(p.extension().and_then(|e| e.to_str()), Some("md" | "markdown" | "txt")) {
-                self.request(Pending::Open(Some(p)));
-            }
+        // fichiers déposés sur la fenêtre : un document Markdown s'ouvre, le reste devient des liens au caret
+        let dropped: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        if !dropped.is_empty() {
+            self.drop_files(&ctx, dropped);
+        }
+        self.poll_dnd(&ctx);
+        self.poll_downloads(&ctx);
         // fermeture de la fenêtre : « Enregistrer les modifications ? »
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok && self.dirty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -493,8 +729,13 @@ impl eframe::App for App {
 
         let bg = ctx.global_style().visuals.panel_fill;
         egui::Panel::top("header").frame(egui::Frame::new().fill(bg).inner_margin(egui::Margin::symmetric(10, 6))).show(ui, |ui| self.header(ui));
+        let mut menu_asked = toolbar::Asked::default();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bg).inner_margin(egui::Margin { left: 16, right: 16, top: 8, bottom: 0 })).show(ui, |ui| {
             let o = self.ed.show(ui);
+            // clic droit : le menu contextuel (pas sur une case à cocher, qui a le sien)
+            if !self.ed.is_task_menu_open() && !self.ed.is_dialog_open() {
+                o.response.context_menu(|ui| toolbar::context_menu(ui, &mut self.ed, &mut menu_asked));
+            }
             if let Some(url) = o.link_clicked {
                 let web = url.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphabetic()));
                 if web {
@@ -517,20 +758,22 @@ impl eframe::App for App {
             }
         });
 
+        self.handle(&ctx, menu_asked);
         if self.toolbar && !self.source {
             let asked = toolbar::show(&ctx, &mut self.ed);
-            if asked.hide {
-                self.toolbar = false;
-            }
-            if let Some(text) = asked.copy {
-                ctx.copy_text(text);
-            }
-            if asked.paste || asked.paste_plain {
-                self.paste(asked.paste_plain);
-            }
-            if asked.pick_image {
-                self.pick_image();
-            }
+            self.handle(&ctx, asked);
+        }
+
+        // des fichiers survolent la fenêtre : ce que fera le dépôt
+        let hovered: Vec<Option<PathBuf>> = ctx.input(|i| i.raw.hovered_files.iter().map(|f| f.path.clone()).collect());
+        if !hovered.is_empty() || self.drop_hover {
+            let open = !hovered.is_empty() && hovered.iter().all(|p| p.as_ref().is_some_and(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("md" | "markdown" | "txt"))));
+            let text = if open { "Déposer pour ouvrir le document" } else { "Déposer pour insérer un lien au curseur" };
+            egui::Area::new(egui::Id::unique("drop-hint")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Tooltip).show(&ctx, |ui| {
+                egui::Frame::popup(ui.style()).corner_radius(10).inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+                    ui.label(RichText::new(text).size(15.0));
+                });
+            });
         }
 
         // la ligne d'information
@@ -609,10 +852,19 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.save_settings(storage);
     }
+
+    fn on_exit(&mut self) {
+        // avant que winit ne ferme la connexion Wayland que l'écoute partage
+        #[cfg(target_os = "linux")]
+        if let Some(d) = self.dnd.as_mut() {
+            d.stop();
+        }
+    }
 }
 
 fn main() -> eframe::Result {
-    let path = std::env::args().nth(1).map(PathBuf::from);
+    // absolu : le dossier du document (images collées, liens relatifs, fichiers récents) en dépend
+    let path = std::env::args().nth(1).map(|a| std::path::absolute(&a).unwrap_or_else(|_| PathBuf::from(a)));
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1000.0, 760.0]).with_min_inner_size([480.0, 360.0]).with_title("Markdown").with_app_id("egui-md-app");
     if cfg!(target_os = "macos") {
         // le contenu passe sous la barre de titre ; les boutons de la fenêtre restent
