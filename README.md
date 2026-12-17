@@ -43,6 +43,7 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 | Inclusions | `![[note#section]]` (titres décalés et numérotés à la suite), images, formats de l'hôte (`EmbedHost`) |
 | Frontmatter | panneau « Propriétés » typé (`PropertyHost`) ; caret dedans : source YAML |
 | Saisie | menu `/`, émojis `:nom`, complétion `[[` (`WikiHost::suggest`), Cmd+B / Cmd+I, Alt+↑ / Alt+↓ déplacent les lignes, IME |
+| Souris et caret | double clic : le mot, triple clic : la ligne ; un glisser qui suit étend la sélection par mots ou par lignes ; flèches, Retour arrière et Suppr. avancent d'un graphème (lettre et ses accents combinants, émoji composé, drapeau), un clic ne coupe jamais un graphème |
 | Recherche | Cmd+F, Entrée / Cmd+G, remplacer, tout remplacer (une étape d'annulation) |
 | Export | `show_static(ui) -> StaticLayout` : tout le document sans état d'édition (titres et liens positionnés) pour le PDF |
 

@@ -547,7 +547,9 @@ impl Layout {
             if s.shown && s.disp.start <= c && c <= s.disp.end {
                 let k = c - s.disp.start;
                 let seg = &self.text[s.src.clone()];
-                return s.src.start + seg.char_indices().nth(k).map_or(seg.len(), |(o, _)| o);
+                let b = s.src.start + seg.char_indices().nth(k).map_or(seg.len(), |(o, _)| o);
+                // jamais au milieu d'un graphème (clic, ↑↓ entre deux lettres d'un « é » décomposé ou d'un émoji)
+                return md_core::live::commands::grapheme_floor(&self.text, b).max(s.src.start);
             }
         }
         for s in &bl.segs {
