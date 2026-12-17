@@ -23,6 +23,7 @@ pub const TASK_FIELD_PREFIX: char = '\u{2}';
 use super::widgets;
 use crate::code::Highlighter;
 
+use crate::stylesheet::Weight;
 use crate::theme::Theme;
 
 /// Segment : plage source (octets absolus) ↔ plage du galley (caractères). Masqué : `disp` vide.
@@ -106,12 +107,13 @@ const MISSING: u16 = 1 << 10;
 /// métadonnée de tâche (pastille) ; sa variante (couleur) dans les bits 12 à 14
 const TMETA: u16 = 1 << 11;
 const TMETA_SHIFT: u16 = 12;
-pub const QUOTE_W: f32 = 18.0;
 /// retrait du texte d'un bloc de code dans son cadre
 pub const CODE_PAD_X: f32 = 14.0;
 /// hauteur d'une fence masquée : la marge haute et basse du cadre d'un bloc de code
 pub const FENCE_H: f32 = 12.0;
 pub const LIST_W: f32 = 26.0;
+/// Marge intérieure haute et basse d'une admonition en carte.
+pub const CARD_PAD: f32 = 8.0;
 
 /// Caches conservés d'une frame à l'autre.
 #[derive(Default)]
@@ -238,6 +240,7 @@ impl Layout {
         h.write(self.text[self.st.widgets[k].range.clone()].as_bytes());
         h.write_u64(self.width.to_bits() as u64);
         h.write_u64(self.th.dark as u64);
+        h.write_u64(self.th.sheet_key);
         h.finish()
     }
 
@@ -310,18 +313,23 @@ impl Layout {
         let th = &self.th;
         let revealed = self.revealed(i);
         let l = &self.st.lines[i];
-        let mut x = l.cls.quote as f32 * QUOTE_W;
+        let mut x = l.cls.quote as f32 * self.quote_indent();
         if let Some(li) = &l.cls.list {
             x += li.indent as f32 * th.base * 0.45 + LIST_W;
         }
         if l.is_code() {
             // dans une citation (admonition), le bloc est décalé comme son texte
-            x = l.cls.quote as f32 * QUOTE_W + CODE_PAD_X;
+            x = l.cls.quote as f32 * self.quote_indent() + CODE_PAD_X;
         }
         let mut pad_top = match l.kind {
             LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
             _ => 0.0,
         };
+        // admonition en carte : marge en haut de la carte, place de l'icône devant le titre
+        if let Some((_, true, _)) = self.card_line(i) {
+            pad_top += CARD_PAD;
+            x += self.card_icon_w();
+        }
         if self.opts.source {
             x = 4.0;
             pad_top = 0.0;
@@ -379,6 +387,11 @@ impl Layout {
         self
     }
 
+    /// Retrait du texte par niveau de citation (feuille de style).
+    pub fn quote_indent(&self) -> f32 {
+        self.th.sheet.quote.indent
+    }
+
     fn touches(&self, a: usize, b: usize) -> bool {
         if self.opts.source {
             return true;
@@ -407,7 +420,7 @@ impl Layout {
             LineKind::Code { fence, .. } => 4 + fence as u64,
             LineKind::Front => 6,
         };
-        for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, self.opts.heading_numbers as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64] {
+        for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, self.opts.heading_numbers as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64, self.th.sheet_key, v.pad_top.to_bits() as u64, self.pad_bottom(i).to_bits() as u64] {
             h.write_u64(x);
         }
         h.finish()
@@ -439,10 +452,36 @@ impl Layout {
         if self.opts.source {
             return 0.0;
         }
-        match self.st.lines[i].kind {
+        let card = match self.card_line(i) {
+            Some((_, _, true)) => CARD_PAD,
+            _ => 0.0,
+        };
+        card + match self.st.lines[i].kind {
             LineKind::Heading(h) if h <= 2 => self.th.base * 0.3,
             _ => 0.0,
         }
+    }
+
+    /// Ligne d'une admonition rendue en carte ([`crate::CalloutLook::Card`]) : (widget, première ligne, dernière
+    /// ligne visible de la carte).
+    pub fn card_line(&self, i: usize) -> Option<(usize, bool, bool)> {
+        if self.opts.source || self.th.sheet.callout.look != crate::CalloutLook::Card {
+            return None;
+        }
+        let k = self.st.lines[i].widget?;
+        let w = &self.st.widgets[k];
+        if !matches!(w.kind, WidgetKind::Callout { .. }) {
+            return None;
+        }
+        let first = i == w.lines.start;
+        let folded = self.callout_folded(k) == Some(true) && !self.wrev.get(k).copied().unwrap_or(false);
+        let last = i + 1 == w.lines.end || (first && folded);
+        Some((k, first, last))
+    }
+
+    /// Largeur réservée à l'icône devant le titre d'une admonition en carte.
+    pub fn card_icon_w(&self) -> f32 {
+        (self.th.base * 1.5).round()
     }
 
     /// Met en page les lignes de la plage verticale `y` (relative) et corrige les positions ;
@@ -547,7 +586,9 @@ impl Layout {
             if s.shown && s.disp.start <= c && c <= s.disp.end {
                 let k = c - s.disp.start;
                 let seg = &self.text[s.src.clone()];
-                return s.src.start + seg.char_indices().nth(k).map_or(seg.len(), |(o, _)| o);
+                let b = s.src.start + seg.char_indices().nth(k).map_or(seg.len(), |(o, _)| o);
+                // jamais au milieu d'un graphème (clic, ↑↓ entre deux lettres d'un « é » décomposé ou d'un émoji)
+                return md_core::live::commands::grapheme_floor(&self.text, b).max(s.src.start);
             }
         }
         for s in &bl.segs {
@@ -616,7 +657,8 @@ impl Layout {
             && let WidgetKind::Callout { ty, title, .. } = &self.st.widgets[k].kind
             && i == self.st.widgets[k].lines.start
         {
-            let (color, default) = crate::style::callout_style(ty);
+            let default = crate::style::callout_style(ty).1;
+            let color = th.sheet.callout_color(ty, th.dark);
             let s = &text[content..l.end];
             let mut m = s.find(']').map_or(0, |x| x + 1);
             if s[m..].starts_with(['+', '-']) {
@@ -704,10 +746,28 @@ impl Layout {
             matches!(status_kind(c), StatusKind::Done | StatusKind::Cancelled)
         });
         let fence = matches!(l.kind, LineKind::Code { fence: true, .. });
+        let heading_weight = match l.kind {
+            LineKind::Heading(h) if !self.opts.source => Some(th.sheet.heading_weight(h as usize)),
+            // titre d'une admonition en carte : demi-gras, comme Obsidian
+            _ if callout.is_some() && self.card_line(i).is_some() => Some(Weight::SemiBold),
+            _ => None,
+        };
         let fmt = |f: u16| {
             let (f8, link) = (f as u8, f & (LINK | WIKI) as u16 != 0);
             let code = mono || f8 & CODE != 0;
-            let font = if code { FontId::monospace(if mono { size } else { size * 0.92 }) } else { FontId::proportional(size) };
+            // graisse : celle du titre, ou celle du gras ; la plus forte des deux
+            let bold = f8 & BOLD != 0;
+            let weight = match (heading_weight, bold) {
+                (Some(w), true) => w.max(th.sheet.bold_weight),
+                (Some(w), false) => w,
+                (None, true) => th.sheet.bold_weight,
+                (None, false) => Weight::Regular,
+            };
+            let (font, skew) = if code {
+                (FontId::monospace(if mono { size } else { size * th.sheet.inline_code_scale }), f8 & ITAL != 0)
+            } else {
+                th.text_font(size, weight, f8 & ITAL != 0)
+            };
             let mention = f8 & MENTION != 0 && f & DIM == 0;
             let c = if f & DIM != 0 || fence || task_done || f & MISSING != 0 {
                 th.weak
@@ -715,7 +775,8 @@ impl Layout {
                 th.accent
             } else if link {
                 th.link
-            } else if f8 & BOLD != 0 {
+            } else if bold && !th.real_bold() {
+                // sans police grasse, le gras se voit à sa couleur
                 th.strong
             } else {
                 color
@@ -723,7 +784,7 @@ impl Layout {
             if f & TMETA != 0 {
                 let (fg, bg) = task_meta_colors((f >> TMETA_SHIFT) & 7, th);
                 return TextFormat {
-                    font_id: FontId::proportional(size * 0.88),
+                    font_id: th.text_font(size * 0.88, Weight::Regular, false).0,
                     color: if task_done { th.weak } else { fg },
                     background: if task_done { Color32::TRANSPARENT } else { bg },
                     valign: egui::Align::Center,
@@ -733,7 +794,7 @@ impl Layout {
             TextFormat {
                 font_id: font,
                 color: c,
-                italics: f8 & ITAL != 0,
+                italics: skew,
                 background: if f8 & CODE != 0 && !mono {
                     th.code_bg
                 } else if f8 & MARK != 0 {

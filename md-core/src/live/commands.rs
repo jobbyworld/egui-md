@@ -3,33 +3,45 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
 use super::syntax::{Marker, Structure};
 use super::tasks;
 use super::{Change, Doc, EditKind, Sel};
 
+/// Début du graphème (caractère perçu : lettre et ses accents combinants, émoji composé, drapeau…) qui
+/// précède `p`.
 pub fn prev_char(s: &str, p: usize) -> usize {
-    s[..p].char_indices().next_back().map_or(0, |(i, _)| i)
+    GraphemeCursor::new(p, s.len(), true).prev_boundary(s, 0).ok().flatten().unwrap_or(0)
 }
 
+/// Fin du graphème qui commence à `p`.
 pub fn next_char(s: &str, p: usize) -> usize {
-    s[p..].chars().next().map_or(p, |c| p + c.len_utf8())
+    GraphemeCursor::new(p, s.len(), true).next_boundary(s, 0).ok().flatten().unwrap_or(s.len())
 }
 
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+/// `p` ramené au début du graphème qui le contient (un clic ne coupe pas « é » décomposé ni un émoji).
+pub fn grapheme_floor(s: &str, p: usize) -> usize {
+    let mut c = GraphemeCursor::new(p, s.len(), true);
+    if c.is_boundary(s, 0).unwrap_or(true) { p } else { c.prev_boundary(s, 0).ok().flatten().unwrap_or(0) }
+}
+
+/// Un graphème de mot : sa première lettre (les accents combinants suivent la lettre).
+fn is_word(g: &str) -> bool {
+    g.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_')
 }
 
 pub fn word_left(s: &str, p: usize) -> usize {
-    let mut it = s[..p].char_indices().rev().peekable();
-    while let Some(&(_, c)) = it.peek() {
-        if is_word(c) {
+    let mut it = s[..p].grapheme_indices(true).rev().peekable();
+    while let Some(&(_, g)) = it.peek() {
+        if is_word(g) {
             break;
         }
         it.next();
     }
     let mut out = p;
-    for (i, c) in it {
-        if !is_word(c) {
+    for (i, g) in it {
+        if !is_word(g) {
             break;
         }
         out = i;
@@ -40,21 +52,22 @@ pub fn word_left(s: &str, p: usize) -> usize {
 pub fn word_right(s: &str, p: usize) -> usize {
     let mut i = p;
     let mut seen = false;
-    for c in s[p..].chars() {
-        if is_word(c) {
+    for g in s[p..].graphemes(true) {
+        if is_word(g) {
             seen = true;
         } else if seen {
             break;
         }
-        i += c.len_utf8();
+        i += g.len();
     }
     i
 }
 
 /// Mot autour de `p` (double-clic).
 pub fn word_at(s: &str, p: usize) -> Range<usize> {
-    let a = s[..p].char_indices().rev().take_while(|&(_, c)| is_word(c)).last().map_or(p, |(i, _)| i);
-    let b = p + s[p..].chars().take_while(|&c| is_word(c)).map(char::len_utf8).sum::<usize>();
+    let p = grapheme_floor(s, p);
+    let a = s[..p].grapheme_indices(true).rev().take_while(|&(_, g)| is_word(g)).last().map_or(p, |(i, _)| i);
+    let b = p + s[p..].graphemes(true).take_while(|g| is_word(g)).map(str::len).sum::<usize>();
     if a == b { p..next_char(s, p) } else { a..b }
 }
 
@@ -339,6 +352,34 @@ mod tests {
         assert_eq!(word_right(s, 0), "été".len());
         assert_eq!(word_left(s, s.len()), s.len() - 4);
         assert_eq!(word_at(s, 2), 0.."été".len());
+    }
+
+    #[test]
+    fn graphemes_move_and_delete_as_one_character() {
+        // « é » décomposé (e + accent combinant), émoji famille (ZWJ), drapeau (deux indicateurs régionaux)
+        let e = "e\u{301}";
+        let family = "👨\u{200d}👩\u{200d}👧";
+        let flag = "🇫🇷";
+        let s = format!("a{e}{family}{flag}b");
+        let (pe, pf, pg) = (1, 1 + e.len(), 1 + e.len() + family.len());
+        assert_eq!(next_char(&s, 1), pf);
+        assert_eq!(next_char(&s, pf), pg);
+        assert_eq!(next_char(&s, pg), pg + flag.len());
+        assert_eq!(prev_char(&s, pg + flag.len()), pg);
+        assert_eq!(prev_char(&s, pg), pf);
+        assert_eq!(prev_char(&s, pf), pe);
+        // une position au milieu d'un graphème revient à son début
+        assert_eq!(grapheme_floor(&s, pe + 1), pe);
+        assert_eq!(grapheme_floor(&s, pf + 4), pf);
+        assert_eq!(grapheme_floor(&s, pf), pf);
+        // retour arrière et suppr. retirent le graphème entier
+        assert_eq!(run(&s, pg, |d, st| { backspace(d, st, false, 0.0); }), format!("a{e}{flag}b"));
+        assert_eq!(run(&s, pe, |d, _| { delete_forward(d, false, 0.0); }), format!("a{family}{flag}b"));
+        // un mot garde ses accents combinants
+        let w = format!("caf{e} noir");
+        assert_eq!(word_right(&w, 0), 3 + e.len());
+        assert_eq!(word_at(&w, 2), 0..3 + e.len());
+        assert_eq!(word_left(&w, 3 + e.len()), 0);
     }
 
     #[test]

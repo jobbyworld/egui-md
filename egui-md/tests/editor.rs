@@ -1147,3 +1147,118 @@ fn the_copy_button_of_a_code_block_copies_its_content() {
     assert_eq!(h.state().text(), md, "nothing typed");
     assert_eq!(h.state().doc.sel, sel, "the caret does not go into the block");
 }
+
+/// Comme `harness`, mais une frame dure 1/60 s : des clics séparés d'une frame restent un double ou triple clic.
+fn fast_harness(md: &str) -> Harness<'static, MarkdownEditor> {
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(600.0, 420.0))
+        .with_step_dt(1.0 / 60.0)
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, ed: &mut MarkdownEditor| {
+            ed.show(ui);
+        }, MarkdownEditor::new(md));
+    h.run();
+    h
+}
+
+/// `n` clics rapprochés au même endroit (sans laisser passer le délai du double clic).
+fn multi_click(h: &mut Harness<'_, MarkdownEditor>, pos: Pos2, n: usize) {
+    h.event(Event::PointerMoved(pos));
+    h.step();
+    for _ in 0..n {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        h.step();
+    }
+    h.run();
+}
+
+fn selected(h: &Harness<'_, MarkdownEditor>) -> String {
+    let s = h.state().doc.sel;
+    h.state().text()[s.range()].to_string()
+}
+
+#[test]
+fn double_click_selects_a_word_and_triple_click_the_line() {
+    let mut h = fast_harness("Premier paragraphe assez long.\n\nSecond.\n");
+    let p = Pos2::new(40.0, 14.0);
+    multi_click(&mut h, p, 2);
+    assert_eq!(selected(&h), "Premier");
+    for _ in 0..30 {
+        h.step(); // le délai du triple clic passe : les clics suivants recommencent à un
+    }
+    multi_click(&mut h, p, 3);
+    assert_eq!(selected(&h), "Premier paragraphe assez long.\n");
+}
+
+/// Appui (le n-ième d'une série rapprochée), glisser jusqu'à `to`, relâcher.
+fn click_drag(h: &mut Harness<'_, MarkdownEditor>, from: Pos2, to: Pos2, clicks: usize) {
+    h.event(Event::PointerMoved(from));
+    h.step();
+    for k in 0..clicks {
+        h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        if k + 1 < clicks {
+            h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+            h.step();
+        }
+    }
+    for t in 1..=4 {
+        h.event(Event::PointerMoved(from + (to - from) * t as f32 / 4.0));
+        h.step();
+    }
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run();
+}
+
+#[test]
+fn dragging_after_a_double_click_extends_by_whole_words() {
+    let mut h = fast_harness("alpha beta gamma delta\n");
+    // de l'intérieur de « beta » à l'intérieur de « gamma »
+    click_drag(&mut h, Pos2::new(70.0, 14.0), Pos2::new(110.0, 14.0), 2);
+    let s = selected(&h);
+    assert!(s.starts_with("beta") && s.ends_with("gamma"), "{s:?}");
+}
+
+#[test]
+fn dragging_after_a_triple_click_extends_by_whole_lines() {
+    let mut h = fast_harness("un deux trois\nquatre cinq\nsix sept\n");
+    let top = Pos2::new(40.0, 14.0);
+    // la 3e ligne : sous la 1re de deux hauteurs de ligne environ
+    let below = Pos2::new(20.0, 14.0 + 2.0 * 22.0);
+    click_drag(&mut h, top, below, 3);
+    let s = selected(&h);
+    assert!(s.starts_with("un deux trois\nquatre cinq\n"), "{s:?}");
+    assert!(s.ends_with('\n'), "{s:?}");
+}
+
+/// Un document qui montre ce que règle la feuille de style : titres, gras, italique, citation, admonition qui
+/// contient un bloc de code, frontmatter.
+const SHEET_SAMPLE: &str = "---\ntitle: Démo\ntags: [rust, egui]\nbrouillon: true\n---\n# Titre principal\n\nDu **gras**, de l'*italique*, du ***gras italique*** et du `code`.\n\n## Section\n\n> Une citation\n> sur deux lignes\n\n> [!warning] Attention\n> Un bloc de code dans l'admonition :\n> ```rust\n> fn main() {}\n> ```\n\n> [!tip]- Repliée\n> caché\n\nFin.\n";
+
+fn sheet_harness(sheet: egui_md::StyleSheet) -> Harness<'static, MarkdownEditor> {
+    let mut ed = MarkdownEditor::new(SHEET_SAMPLE);
+    ed.set_style_sheet(sheet);
+    ed.set_fold_sections(true);
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 720.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            ed.show(ui);
+        },
+        ed,
+    );
+    h.run();
+    h
+}
+
+#[test]
+fn snapshot_sheet_egui_md() {
+    let mut h = sheet_harness(egui_md::StyleSheet::egui_md());
+    h.snapshot("sheet_egui_md");
+}
+
+#[test]
+fn snapshot_sheet_rustidian() {
+    let mut h = sheet_harness(egui_md::StyleSheet::rustidian());
+    h.snapshot("sheet_rustidian");
+}

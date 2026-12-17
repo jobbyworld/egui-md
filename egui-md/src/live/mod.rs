@@ -32,7 +32,7 @@ use md_core::live::commands::{self, prev_char, word_at, word_left, word_right};
 use md_core::live::syntax::{LineKind, Marker, Structure};
 use md_core::live::{Doc, EditKind, Sel};
 
-use layout::{CODE_PAD_X, Caches, Layout, LayoutParams, Opts, QUOTE_W, Role};
+use layout::{CODE_PAD_X, Caches, Layout, LayoutParams, Opts, Role};
 use md_core::live::syntax::WidgetKind;
 use table_edit::{Outcome, TableEdit};
 use widgets::{Env, WidgetState};
@@ -67,6 +67,15 @@ pub struct Output {
 /// Clé de validité d'une mise en page : texte, sélection, révélation, largeur, thème, numéros de titres.
 type LayKey = (u64, Sel, bool, u32, u32, bool, bool, u64);
 
+/// Déclare une fois par contexte les familles du vrai gras / italique ([`crate::fonts::install`]).
+fn install_fonts_once(ctx: &egui::Context) {
+    let id = egui::Id::new("egui-md-fonts-installed");
+    if !ctx.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
+        crate::fonts::install(ctx);
+        ctx.data_mut(|d| d.insert_temp(id, true));
+    }
+}
+
 pub struct MarkdownEditor {
     pub doc: Doc,
     id_salt: Id,
@@ -76,6 +85,10 @@ pub struct MarkdownEditor {
     preedit: Option<std::ops::Range<usize>>,
     /// glisser commencé dans le widget (sélection à la souris)
     dragging: bool,
+    /// unité du glisser en cours : caractère (1 clic), mot (2 clics), ligne (3 clics), avec la plage de départ
+    drag_unit: DragUnit,
+    /// dernier appui (instant, position, nombre de clics rapprochés) : double et triple clic comptés à l'appui
+    last_press: Option<(f64, Pos2, u8)>,
     caches: Rc<RefCell<Caches>>,
     /// (version du texte, structure, copie du texte)
     st: Option<(u64, Rc<Structure>, Rc<str>)>,
@@ -123,6 +136,8 @@ pub struct MarkdownEditor {
     floating_toc: bool,
     /// taille du texte normal (titres et code en sont des multiples) ; `None` : celle de l'`ui` de l'hôte
     text_size: Option<f32>,
+    /// feuille de style (tailles, graisses, citations, admonitions, propriétés, chevrons)
+    sheet: Rc<crate::StyleSheet>,
     toc: FloatingToc,
     toc_items: Vec<TocItem>,
     /// titre (rang global) vers lequel défiler à la prochaine frame
@@ -174,6 +189,17 @@ pub struct MarkdownEditor {
 /// Largeur de la marge des numéros de titres et des chevrons de repli.
 const NUMBERS_W: f32 = 56.0;
 const CHEVRON_W: f32 = 20.0;
+/// Délai maximal (s) et écart maximal (points) entre deux appuis d'un double ou triple clic.
+const MULTI_CLICK_DELAY: f64 = 0.4;
+const MULTI_CLICK_SLOP: f32 = 6.0;
+
+/// Unité de la sélection à la souris.
+#[derive(Clone, Debug, PartialEq)]
+enum DragUnit {
+    Char,
+    Word(std::ops::Range<usize>),
+    Line(std::ops::Range<usize>),
+}
 
 /// Contexte de mise en page d'une frame.
 struct Frame<'a> {
@@ -191,6 +217,8 @@ impl MarkdownEditor {
             desired_x: None,
             preedit: None,
             dragging: false,
+            drag_unit: DragUnit::Char,
+            last_press: None,
             caches: Default::default(),
             st: None,
             lay: None,
@@ -225,6 +253,7 @@ impl MarkdownEditor {
             callouts_flipped: Default::default(),
             floating_toc: false,
             text_size: Some(crate::theme::TEXT_SIZE),
+            sheet: Rc::new(crate::StyleSheet::default()),
             toc: FloatingToc::default(),
             toc_items: vec![],
             scroll_to: None,
@@ -496,6 +525,20 @@ impl MarkdownEditor {
         self.opts.fold_base = self.numbering_start.count;
     }
 
+    /// Feuille de style : [`crate::StyleSheet::egui_md`] par défaut, ou [`crate::StyleSheet::rustidian`], ou une
+    /// feuille composée (chaque réglage est un champ public).
+    pub fn set_style_sheet(&mut self, sheet: crate::StyleSheet) {
+        if *self.sheet != sheet {
+            self.sheet = Rc::new(sheet);
+            self.lay = None;
+        }
+    }
+
+    /// Feuille de style en cours.
+    pub fn style_sheet(&self) -> &crate::StyleSheet {
+        &self.sheet
+    }
+
     /// Taille du texte normal (15 par défaut, comme Claude) ; titres et code en sont des multiples. `None` : la taille
     /// du texte de l'`ui` de l'hôte.
     pub fn set_text_size(&mut self, size: Option<f32>) {
@@ -542,12 +585,21 @@ impl MarkdownEditor {
 
     /// Largeur de la marge de gauche (numéros de titres).
     fn gutter(&self) -> f32 {
-        if self.opts.source || !self.opts.heading_numbers { 0.0 } else { NUMBERS_W }
+        if self.opts.source {
+            return 0.0;
+        }
+        let numbers = if self.opts.heading_numbers { NUMBERS_W } else { 0.0 };
+        numbers + if self.folds_left() { CHEVRON_W } else { 0.0 }
+    }
+
+    /// Chevrons de repli des titres dans la marge de gauche ([`crate::FoldSide::Left`]).
+    fn folds_left(&self) -> bool {
+        self.opts.fold_sections && self.sheet.fold_side == crate::FoldSide::Left
     }
 
     /// Largeur de la marge de droite (chevrons de repli des titres : à gauche, ils croiseraient le sommaire flottant).
     fn right_gutter(&self) -> f32 {
-        if self.opts.source || !self.opts.fold_sections { 0.0 } else { CHEVRON_W }
+        if self.opts.source || !self.opts.fold_sections || self.folds_left() { 0.0 } else { CHEVRON_W }
     }
 
     /// Types, éditeurs et format des propriétés du frontmatter (voir [`PropertyHost`]).
@@ -677,6 +729,7 @@ impl MarkdownEditor {
         let reveal = f.focused;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hash::hash(&(self.opts.folded.as_ref(), self.opts.callouts_flipped.as_ref(), self.opts.fold_base, self.opts.margin_numbers, self.opts.fold_sections, self.opts.source), &mut h);
+        std::hash::Hash::hash(&f.th.sheet_key, &mut h);
         let opts = std::hash::Hasher::finish(&h);
         (self.doc.version, self.doc.sel, reveal, f.width.to_bits(), f.th.base.to_bits(), f.th.dark, self.opts.heading_numbers, opts)
     }
@@ -782,7 +835,10 @@ impl MarkdownEditor {
             self.opts.today = today.map(Rc::from);
             self.lay = None;
         }
-        let th = Theme::from_ui(ui);
+        if self.sheet.fonts == crate::TextFonts::Bundled {
+            install_fonts_once(ui.ctx());
+        }
+        let th = Theme::with_sheet(ui, self.sheet.clone());
         let id = ui.make_persistent_id(self.id_salt);
         // colonne de contenu et marge
         let avail = ui.available_width();
@@ -895,7 +951,22 @@ impl MarkdownEditor {
                     if wiki { wikilink_clicked = Some(url) } else { link_clicked = Some(url) }
                 } else {
                     let b = lay.src_at(local.to_vec2());
-                    self.doc.set_sel(if shift { Sel::new(self.doc.sel.anchor, b) } else { Sel::caret(b) });
+                    // clics rapprochés au même endroit : 2 = mot, 3 = ligne, puis on recommence
+                    let count = match self.last_press {
+                        Some((t, q, n)) if now - t <= MULTI_CLICK_DELAY && (q - p).length() <= MULTI_CLICK_SLOP && !shift => n % 3 + 1,
+                        _ => 1,
+                    };
+                    self.last_press = Some((now, p, count));
+                    self.drag_unit = match count {
+                        2 => DragUnit::Word(word_at(&self.doc.text, b)),
+                        3 => DragUnit::Line(self.line_range(b)),
+                        _ => DragUnit::Char,
+                    };
+                    self.doc.set_sel(match &self.drag_unit {
+                        DragUnit::Word(r) | DragUnit::Line(r) => Sel::new(r.start, r.end),
+                        DragUnit::Char if shift => Sel::new(self.doc.sel.anchor, b),
+                        DragUnit::Char => Sel::caret(b),
+                    });
                     self.doc.break_group();
                     self.dragging = true;
                     self.desired_x = None;
@@ -903,7 +974,15 @@ impl MarkdownEditor {
             }
             if self.dragging && ui.input(|i| i.pointer.primary_down()) {
                 let b = lay.src_at(local.to_vec2());
-                self.doc.set_sel(Sel::new(self.doc.sel.anchor, b));
+                let sel = match &self.drag_unit {
+                    DragUnit::Char => Sel::new(self.doc.sel.anchor, b),
+                    // par mots / par lignes : la plage de départ reste sélectionnée, l'autre bout s'aligne sur l'unité
+                    DragUnit::Word(r0) | DragUnit::Line(r0) => {
+                        let r = if matches!(self.drag_unit, DragUnit::Word(_)) { word_at(&self.doc.text, b) } else { self.line_range(b) };
+                        if r.start < r0.start { Sel::new(r0.end, r.start) } else { Sel::new(r0.start, r.end.max(r0.end)) }
+                    }
+                };
+                self.doc.set_sel(sel);
                 if !rect.contains(p) {
                     ui.scroll_to_rect(Rect::from_center_size(p, vec2(1.0, 1.0)), None);
                 }
@@ -911,15 +990,6 @@ impl MarkdownEditor {
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.dragging = false;
-        }
-        if resp.double_clicked() {
-            let r = word_at(&self.doc.text, self.doc.sel.head);
-            self.doc.set_sel(Sel::new(r.start, r.end));
-        }
-        if resp.triple_clicked() {
-            let h = self.doc.sel.head;
-            let (a, b) = (self.doc.line_start(h), self.doc.line_end(h));
-            self.doc.set_sel(Sel::new(a, (b + 1).min(self.doc.text.len())));
         }
         // clic droit sur une case : menu des états (à faire, en cours, faite, annulée, reportée…)
         if resp.secondary_clicked()
@@ -1115,7 +1185,10 @@ impl MarkdownEditor {
             self.opts.today = today.map(Rc::from);
             self.lay = None;
         }
-        let th = Theme::from_ui(ui);
+        if self.sheet.fonts == crate::TextFonts::Bundled {
+            install_fonts_once(ui.ctx());
+        }
+        let th = Theme::with_sheet(ui, self.sheet.clone());
         // colonne de contenu (comme `show`), sans marge : les numéros de titres sont dans le texte
         let avail = ui.available_width();
         let col_w = self.max_width.or(self.default_width).map_or(avail, |w| w.min(avail));
@@ -1409,9 +1482,28 @@ impl MarkdownEditor {
         let width = rect.width();
         let mut dirty = false;
         let mut framed: Option<usize> = None;
+        let mut carded: Option<usize> = None;
         for i in lines {
             let l = &lay.st.lines[i];
             let v = &lay.views[i];
+            // admonition en carte : une seule carte arrondie pour toute l'admonition (blocs inclus), dessinée avant sa
+            // première ligne visible, sous les cadres des blocs de code qu'elle contient
+            if let Some((k, _, _)) = lay.card_line(i)
+                && carded != Some(k)
+            {
+                carded = Some(k);
+                let w = &lay.st.widgets[k];
+                if let WidgetKind::Callout { ty, .. } = &w.kind {
+                    let bottom = w.lines.clone().filter(|&j| lay.views[j].h > 0.0).map(|j| lay.views[j].y + lay.views[j].h - lay.views[j].extra).fold(f32::MIN, f32::max);
+                    if bottom > f32::MIN {
+                        let depth = lay.st.lines[w.lines.start].cls.quote.saturating_sub(1);
+                        let x0 = rect.min.x + depth as f32 * lay.quote_indent();
+                        let r = Rect::from_min_max(pos2(x0, origin.y + lay.views[w.lines.start].y), pos2(rect.max.x, origin.y + bottom));
+                        let c = th.sheet.callout_color(ty, th.dark);
+                        painter.rect_filled(r, th.sheet.callout.radius, c.gamma_multiply(th.sheet.callout.fill));
+                    }
+                }
+            }
             // bloc de code : un seul cadre arrondi pour tout le bloc, dessiné avant sa première ligne visible
             if let LineKind::Code { block, .. } = l.kind
                 && framed != Some(block)
@@ -1583,9 +1675,21 @@ impl MarkdownEditor {
                 let w = &lay.st.widgets[k];
                 match &w.kind {
                     WidgetKind::Callout { ty, .. } => {
-                        let (c, _) = crate::style::callout_style(ty);
-                        painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(0.12));
-                        painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
+                        let c = th.sheet.callout_color(ty, th.dark);
+                        match lay.card_line(i) {
+                            // carte (déjà peinte) : l'icône du type devant le titre
+                            Some((_, true, _)) => {
+                                // le bord gauche de l'icône sur celui du texte de l'admonition
+                                let size = th.base * 1.05;
+                                let at = pos2(o.x - lay.card_icon_w() + size * 0.5, o.y + row0);
+                                crate::style::paint_callout_icon(&painter, at, size, ty, c);
+                            }
+                            Some(_) => {}
+                            None => {
+                                painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(th.sheet.callout.fill));
+                                painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
+                            }
+                        }
                         callout = Some(c);
                         // admonition repliable : un chevron à droite du titre la (dé)plie ; dans le rendu statique (PDF),
                         // seulement au survol du titre
@@ -1622,17 +1726,21 @@ impl MarkdownEditor {
             // marge : numéro de section et chevron de repli des titres
             if let (false, LineKind::Heading(level), Some(no)) = (self.opts.source, &l.kind, &l.heading_no) {
                 let cy = o.y + row0;
+                // bord gauche du numéro dans la marge (le chevron de gauche se place devant)
+                let mut margin_x = rect.min.x - 4.0;
                 if self.opts.margin_numbers && !self.exporting {
-                    let font = FontId::proportional((th.heading_size(*level as usize) * 0.62).max(th.base * 0.8));
-                    painter.text(pos2(rect.min.x - 8.0, cy), Align2::RIGHT_CENTER, no, font, Color32::from_gray(140));
+                    let font = th.text_font((th.heading_size(*level as usize) * 0.62).max(th.base * 0.8), crate::Weight::Regular, false).0;
+                    let r = painter.text(pos2(rect.min.x - 8.0, cy), Align2::RIGHT_CENTER, no, font, Color32::from_gray(140));
+                    margin_x = r.min.x - 4.0;
                 }
                 if self.opts.fold_sections && !self.exporting
                     && let Some(gi) = lay.heading_index(i)
                 {
-                    let hit = Rect::from_center_size(pos2(rect.max.x + CHEVRON_W / 2.0, cy), vec2(18.0, 18.0));
+                    let cx = if self.folds_left() { margin_x - 9.0 } else { rect.max.x + CHEVRON_W / 2.0 };
+                    let hit = Rect::from_center_size(pos2(cx, cy), vec2(18.0, 18.0));
                     let r = ui.interact(hit, egui::Id::new(("live_fold", self.id_salt, gi)), Sense::click());
                     let folded = self.folded.contains(&gi);
-                    // à droite du titre : visible au survol de sa ligne, ou replié
+                    // visible au survol de la ligne du titre, ou replié
                     let line = Rect::from_min_max(pos2(full.min.x, top), pos2(full.max.x, top + v.h));
                     let near = ui.rect_contains_pointer(line) || r.hovered();
                     if folded || near {
@@ -1651,9 +1759,16 @@ impl MarkdownEditor {
                 }
             }
             let quote_bars = if self.opts.source { 0 } else { l.cls.quote };
+            let qs = th.sheet.quote;
+            let bar = match qs.bar {
+                crate::QuoteBar::Muted => th.weak.gamma_multiply(0.6),
+                crate::QuoteBar::Accent => th.link,
+            };
             for q in (callout.is_some() as usize)..quote_bars {
-                let x = rect.min.x + q as f32 * QUOTE_W + 4.0;
-                painter.line_segment([pos2(x, top), pos2(x, top + v.h)], Stroke::new(3.0, th.weak.gamma_multiply(0.6)));
+                // la barre au bord gauche du retrait, sur toute la hauteur de la ligne (les lignes se touchent)
+                let x = rect.min.x + q as f32 * qs.indent + 4.0;
+                let r = Rect::from_min_max(pos2(x - qs.bar_width * 0.5, top), pos2(x + qs.bar_width * 0.5, top + v.h));
+                painter.rect_filled(r, 0.0, bar);
             }
             if l.kind == LineKind::Rule && !v.revealed {
                 let y = top + v.h * 0.5;
@@ -1673,7 +1788,7 @@ impl MarkdownEditor {
                     }
                     (None, Marker::Ordered(n, d)) => {
                         let n = l.num.unwrap_or(*n);
-                        painter.text(pos2(o.x - 5.0, cy), Align2::RIGHT_CENTER, format!("{n}{d}"), FontId::proportional(th.base), th.weak);
+                        painter.text(pos2(o.x - 5.0, cy), Align2::RIGHT_CENTER, format!("{n}{d}"), th.text_font(th.base, crate::Weight::Regular, false).0, th.weak);
                     }
                 }
             }
@@ -1884,6 +1999,14 @@ fn shared_highlighter() -> Rc<crate::code::Highlighter> {
 }
 
 /// Texte d'un titre sans `#` ni syntaxe inline.
+impl MarkdownEditor {
+    /// Ligne source de l'octet `b`, saut de ligne compris (triple clic).
+    fn line_range(&self, b: usize) -> std::ops::Range<usize> {
+        let (a, e) = (self.doc.line_start(b), self.doc.line_end(b));
+        a..(e + 1).min(self.doc.text.len())
+    }
+}
+
 fn heading_text(line: &str) -> String {
     let t = line.trim_start().trim_start_matches('#').trim();
     let job_text: String = {
@@ -2267,5 +2390,5 @@ fn task_rows(lay: &Layout, at: usize, o: &md_core::live::syntax::TaskBlockOption
 /// (admonition), le cadre commence après ses barres et s'arrête un peu avant le bord.
 fn code_x(lay: &Layout, open: usize, rect: Rect) -> (f32, f32) {
     let q = lay.st.lines[open].cls.quote;
-    if q == 0 { (rect.min.x, rect.max.x) } else { (rect.min.x + q as f32 * QUOTE_W, rect.max.x - 10.0) }
+    if q == 0 { (rect.min.x, rect.max.x) } else { (rect.min.x + q as f32 * lay.quote_indent(), rect.max.x - 10.0) }
 }

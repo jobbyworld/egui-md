@@ -34,17 +34,43 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 | | |
 |---|---|
 | Texte | gras, italique, barré, `code`, `==surligné==`, liens, liens wiki `[[cible#section\|alias]]` : syntaxe visible seulement sous le caret |
-| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`, chevron à droite du titre), sommaire flottant (`set_floating_toc`, jusqu'au niveau 3), taille du texte (`set_text_size`, 15 par défaut ; titres et code en sont des multiples) ; table des matières `[TOC]` dans le texte, avec ses options `niveaux=N` (N niveaux) et `local` (les sous-titres de la section du bloc, pour un sommaire de chapitre) : `[TOC local niveaux=2]` |
+| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`, chevron à droite du titre ou dans la marge de gauche selon la feuille de style), sommaire flottant (`set_floating_toc`, jusqu'au niveau 3), taille du texte (`set_text_size`, 15 par défaut ; titres et code en sont des multiples) ; table des matières `[TOC]` dans le texte, avec ses options `niveaux=N` (N niveaux) et `local` (les sous-titres de la section du bloc, pour un sommaire de chapitre) : `[TOC local niveaux=2]` |
 | Listes | puces, numéros recalculés (règle CommonMark, la source n'est pas réécrite), cases à cocher cliquables ; Entrée continue la liste, Tab / Maj+Tab indentent |
 | Code | coloration (syntect ; Gherkin, anglais et français, et PowerShell intégrés), cadre, langage et bouton Copier, fences visibles seulement dans le bloc |
-| Callouts | `> [!type]± titre` teintés, titre par défaut ; `-` repliée et `+` ouverte par défaut, un chevron à droite du titre les (dé)plie ; blocs de code dedans (`> ```lang`), colorés et encadrés |
+| Callouts | `> [!type]± titre` teintés, titre par défaut ; `-` repliée et `+` ouverte par défaut, un chevron à droite du titre les (dé)plie ; blocs de code dedans (`> ```lang`), colorés et encadrés ; deux rendus (feuille de style) : barre de couleur ou carte arrondie avec icône |
 | Tables | grille ; clic dans une cellule pour l'éditer, Tab / Entrée, clic droit : lignes, colonnes, alignement |
 | Images, Mermaid | `![alt\|400](src)` seule sur sa ligne, ```` ```mermaid ```` (rendu en arrière-plan) ; caret dedans : source + aperçu dessous ; `click A href "#Titre"` / `click A "[[Note#Titre]]"` : un clic sur le nœud rend `link_clicked` / `wikilink_clicked` ; de même les `<a href>` d’une image SVG du disque |
 | Inclusions | `![[note#section]]` (titres décalés et numérotés à la suite), images, formats de l'hôte (`EmbedHost`) |
 | Frontmatter | panneau « Propriétés » typé (`PropertyHost`) ; caret dedans : source YAML |
 | Saisie | menu `/`, émojis `:nom`, complétion `[[` (`WikiHost::suggest`), Cmd+B / Cmd+I, Alt+↑ / Alt+↓ déplacent les lignes, IME |
+| Souris et caret | double clic : le mot, triple clic : la ligne ; un glisser qui suit étend la sélection par mots ou par lignes ; flèches, Retour arrière et Suppr. avancent d'un graphème (lettre et ses accents combinants, émoji composé, drapeau), un clic ne coupe jamais un graphème |
 | Recherche | Cmd+F, Entrée / Cmd+G, remplacer, tout remplacer (une étape d'annulation) |
 | Export | `show_static(ui) -> StaticLayout` : tout le document sans état d'édition (titres et liens positionnés) pour le PDF |
+
+## Feuille de style et polices
+
+`set_style_sheet(StyleSheet)` règle le rendu ; deux feuilles toutes faites, et chaque réglage est un champ public
+qu'on peut changer seul :
+
+| | `StyleSheet::egui_md()` (défaut) | `StyleSheet::rustidian()` |
+|---|---|---|
+| Titres | ×1,8 / 1,43 / 1,15 / 1,05, H1–H2 gras | ×1,8 / 1,6 / 1,42 / 1,27 (Obsidian), H1 gras, les autres demi-gras |
+| Gras | gras | demi-gras |
+| Citations (`quote`) | barre grise de 3 px | barre d'accent de 2 px |
+| Admonitions (`callout`) | `CalloutLook::Bar`, couleurs Material | `CalloutLook::Card` (carte, icône), couleurs d'Obsidian |
+| Frontmatter (`properties`) | `PropertiesLook::Lines` | `PropertiesLook::Grid` (titre repliable, icône du type, étiquettes teintées) |
+| Chevrons de repli (`fold_side`) | `FoldSide::Right` | `FoldSide::Left` |
+
+```rust
+let mut sheet = egui_md::StyleSheet::egui_md();
+sheet.callout.look = egui_md::CalloutLook::Card; // les admonitions en carte, le reste à l'identique
+editor.set_style_sheet(sheet);
+```
+
+Le vrai gras et le vrai italique viennent des familles `egui_md::fonts::{REGULAR, ITALIC, SEMIBOLD, BOLD}` : avec la
+feature `fonts` (par défaut), l'éditeur les déclare avec Inter à son premier affichage (`fonts::install`) ; un hôte
+peut déclarer ses propres polices sous ces noms. `TextFonts::Host` garde la police de l'hôte (gras en couleur,
+italique simulé). Le PDF embarque les mêmes polices.
 
 ## Hooks de l'hôte
 
@@ -62,7 +88,8 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 
 ## Features Cargo (`egui-md`)
 
-`default = ["syntect", "mermaid", "emoji", "svg-text"]` — chacune se désactive (`default-features = false`).
+`default = ["syntect", "mermaid", "emoji", "svg-text", "fonts"]` — chacune se désactive (`default-features = false`).
+`fonts` embarque Inter (normal, italique, demi-gras, gras ; ~2,4 Mo, SIL OFL 1.1, `egui-md/assets/fonts/LICENSE-Inter.txt`).
 
 ## Performances (release)
 

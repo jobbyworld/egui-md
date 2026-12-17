@@ -9,6 +9,8 @@
 mod dnd;
 mod export;
 mod paste;
+#[cfg(unix)]
+mod system_fonts;
 mod toolbar;
 mod vault;
 
@@ -19,6 +21,9 @@ use eframe::egui::{self, Button, RichText, Vec2};
 use egui_md::{BlockKind, Command, MarkdownEditor};
 use toolbar::{shortcut, tinted};
 use vault::Vault;
+
+/// Nom de la police intégrée (choix « police du texte »).
+const INTER: &str = "Inter";
 
 const WIDTHS: [(&str, Option<f32>); 4] =
     [("Étroite", Some(640.0)), ("Normale", Some(760.0)), ("Large", Some(960.0)), ("Pleine largeur", None)];
@@ -53,6 +58,18 @@ struct App {
     toolbar: bool,
     numbers: bool,
     floating_toc: bool,
+    /// sections repliables (chevron devant ou après chaque titre)
+    folds: bool,
+    /// feuille de style : « egui-md » ou « rustidian »
+    sheet: String,
+    /// rendu des admonitions imposé (sinon celui de la feuille)
+    callouts: Option<egui_md::CalloutLook>,
+    /// police du texte : « Inter » (intégrée) ou une famille du système
+    text_font: String,
+    /// familles du système proposées (avec un vrai gras et un vrai italique)
+    system_fonts: Vec<String>,
+    /// police d'émojis en couleur du système, en dernier recours de toutes les familles
+    color_emoji: Option<std::sync::Arc<egui::FontData>>,
     source: bool,
     export: export::Settings,
     export_open: bool,
@@ -99,6 +116,22 @@ impl App {
             toolbar: flag("toolbar", true),
             numbers: flag("numbers", false),
             floating_toc: flag("floating_toc", true),
+            folds: flag("folds", true),
+            sheet: get("sheet").filter(|s| s == "rustidian").unwrap_or_else(|| "egui-md".into()),
+            callouts: match get("callouts").as_deref() {
+                Some("bar") => Some(egui_md::CalloutLook::Bar),
+                Some("card") => Some(egui_md::CalloutLook::Card),
+                _ => None,
+            },
+            text_font: get("text_font").unwrap_or_else(|| INTER.into()),
+            #[cfg(unix)]
+            system_fonts: system_fonts::available(),
+            #[cfg(not(unix))]
+            system_fonts: vec![],
+            #[cfg(unix)]
+            color_emoji: system_fonts::color_emoji().map(std::sync::Arc::new),
+            #[cfg(not(unix))]
+            color_emoji: None,
             source: false,
             export: get("export").map(|s| export::Settings::parse(&s)).unwrap_or_default(),
             export_open: false,
@@ -112,6 +145,9 @@ impl App {
             title: String::new(),
         };
         cc.egui_ctx.set_theme(app.theme);
+        if let Err(e) = app.apply_text_font(&cc.egui_ctx) {
+            app.say(&cc.egui_ctx, e, None);
+        }
         match path {
             Some(p) => app.open_path(p),
             None => app.load(None, String::new()),
@@ -146,6 +182,8 @@ impl App {
         ed.set_image_picker(true);
         ed.set_floating_toc(self.floating_toc);
         ed.set_heading_numbers(self.numbers);
+        ed.set_fold_sections(self.folds);
+        ed.set_style_sheet(self.style_sheet());
         ed.set_max_width(self.width);
         ed.set_source_mode(self.source);
         ed.request_focus();
@@ -247,7 +285,7 @@ impl App {
             d = d.set_directory(dir);
         }
         if let Some(out) = d.save_file() {
-            self.exporting = Some(export::start(ctx, self.ed.text().to_string(), self.path.clone(), out, &self.export));
+            self.exporting = Some(export::start(ctx, self.ed.text().to_string(), self.path.clone(), out, &self.export, self.style_sheet(), self.text_faces().ok().flatten()));
             self.say(ctx, "Export PDF en cours…", None);
         }
     }
@@ -481,9 +519,45 @@ impl App {
         self.ed.open_task_dialog();
     }
 
+    /// Les polices du texte choisies (`None` : Inter, intégrée).
+    fn text_faces(&self) -> Result<Option<egui_md::fonts::Faces>, String> {
+        if self.text_font == INTER {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        return system_fonts::load(&self.text_font).map(Some);
+        #[cfg(not(unix))]
+        Err(format!("{} : polices du système indisponibles", self.text_font))
+    }
+
+    /// Déclare les polices du texte choisies ; en cas d'échec, revient à Inter.
+    fn apply_text_font(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let faces = self.text_faces().inspect_err(|_| self.text_font = INTER.into());
+        let mut defs = ctx.fonts(|f| f.definitions().clone());
+        // les émojis en couleur d'abord : les familles du texte reprennent les polices de secours de l'interface
+        if let Some(emoji) = &self.color_emoji {
+            egui_md::fonts::add_fallback(&mut defs, "color-emoji", emoji.clone());
+        }
+        let chosen = faces.clone().ok().flatten().unwrap_or_else(egui_md::fonts::Faces::inter);
+        egui_md::fonts::apply(&mut defs, &chosen);
+        ctx.set_fonts(defs);
+        faces.map(|_| ())
+    }
+
+    /// La feuille de style choisie, avec le rendu des admonitions imposé s'il y en a un.
+    fn style_sheet(&self) -> egui_md::StyleSheet {
+        let mut sheet = if self.sheet == "rustidian" { egui_md::StyleSheet::rustidian() } else { egui_md::StyleSheet::egui_md() };
+        if let Some(look) = self.callouts {
+            sheet.callout.look = look;
+        }
+        sheet
+    }
+
     fn apply_view(&mut self) {
         self.ed.set_floating_toc(self.floating_toc);
         self.ed.set_heading_numbers(self.numbers);
+        self.ed.set_fold_sections(self.folds);
+        self.ed.set_style_sheet(self.style_sheet());
         self.ed.set_max_width(self.width);
         self.ed.set_source_mode(self.source);
     }
@@ -613,10 +687,42 @@ impl App {
                     }
                 }
             });
+            ui.menu_button("Feuille de style", |ui| {
+                for (key, label) in [("egui-md", "egui-md"), ("rustidian", "Rustidian")] {
+                    if ui.add(Button::selectable(self.sheet == key, label).frame_when_inactive(false)).clicked() {
+                        self.sheet = key.into();
+                        self.apply_view();
+                        ui.close();
+                    }
+                }
+            });
+            ui.menu_button("Police du texte", |ui| {
+                let names: Vec<String> = std::iter::once(INTER.to_string()).chain(self.system_fonts.iter().cloned()).collect();
+                for name in names {
+                    let label = if name == INTER { "Inter (intégrée)".to_string() } else { format!("{name} (système)") };
+                    if ui.add(Button::selectable(self.text_font == name, label).frame_when_inactive(false)).clicked() {
+                        self.text_font = name;
+                        if let Err(e) = self.apply_text_font(ui.ctx()) {
+                            self.say(ui.ctx(), e, None);
+                        }
+                        ui.close();
+                    }
+                }
+            });
+            ui.menu_button("Admonitions", |ui| {
+                for (look, label) in [(None, "Selon la feuille de style"), (Some(egui_md::CalloutLook::Bar), "Barre de couleur"), (Some(egui_md::CalloutLook::Card), "Carte avec icône")] {
+                    if ui.add(Button::selectable(self.callouts == look, label).frame_when_inactive(false)).clicked() {
+                        self.callouts = look;
+                        self.apply_view();
+                        ui.close();
+                    }
+                }
+            });
             ui.separator();
             let mut changed = false;
             changed |= ui.checkbox(&mut self.source, "Source Markdown").changed();
             changed |= ui.checkbox(&mut self.numbers, "Numéros des titres").changed();
+            changed |= ui.checkbox(&mut self.folds, "Sections repliables").changed();
             changed |= ui.checkbox(&mut self.floating_toc, "Sommaire flottant").changed();
             ui.checkbox(&mut self.toolbar, "Barre de mise en forme");
             if changed {
@@ -677,6 +783,18 @@ impl App {
         storage.set_string("toolbar", self.toolbar.to_string());
         storage.set_string("numbers", self.numbers.to_string());
         storage.set_string("floating_toc", self.floating_toc.to_string());
+        storage.set_string("folds", self.folds.to_string());
+        storage.set_string("sheet", self.sheet.clone());
+        storage.set_string("text_font", self.text_font.clone());
+        storage.set_string(
+            "callouts",
+            match self.callouts {
+                Some(egui_md::CalloutLook::Bar) => "bar",
+                Some(egui_md::CalloutLook::Card) => "card",
+                None => "sheet",
+            }
+            .into(),
+        );
         storage.set_string("export", self.export.encode());
         storage.set_string("recent", self.recent.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
     }

@@ -25,8 +25,10 @@ pub(crate) struct Fonts {
 }
 
 impl Fonts {
-    pub(crate) fn new(provider: Option<Arc<dyn FontProvider>>) -> Self {
-        Self { defs: egui::FontDefinitions::default(), provider, discovered: HashMap::new(), pdf: HashMap::new(), shapers: HashMap::new() }
+    /// `defs` : les polices du contexte qui a fait le rendu (celles qu'egui a déclarées, dont les familles du gras et
+    /// de l'italique d'egui-md), pour retrouver la police de chaque glyphe.
+    pub(crate) fn new(defs: egui::FontDefinitions, provider: Option<Arc<dyn FontProvider>>) -> Self {
+        Self { defs, provider, discovered: HashMap::new(), pdf: HashMap::new(), shapers: HashMap::new() }
     }
 
     /// Les polices de la famille dans l'ordre où egui les essaie ; une police du système est ajoutée quand
