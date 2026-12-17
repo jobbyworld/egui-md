@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 publish = false
 description = "Éditeur Markdown WYSIWYG sur egui-md : fichiers, barre de mise en forme flottante, export PDF"
+build = "build.rs"
 
 [[bin]]
 name = "egui-md-app"
@@ -27,3 +28,6 @@ wayland-client = { version = "0.31", features = ["system"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"
 libc = "0.2"
+
+[build-dependencies]
+winresource = "0.1"

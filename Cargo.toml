@@ -6,3 +6,11 @@ exclude = ["spike", "ref"]
 # craft-pdf (egui-md-pdf) écrit avec krilla, patché dans le même dépôt (son README ; même rev que finder-rs)
 [patch.crates-io]
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "aea7aebc8199a695013224dba3f71f5ca8d9734c" }
+
+# Build léger : `cargo build -p egui-md-app --profile release-small`
+[profile.release-small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true

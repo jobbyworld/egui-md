@@ -2,6 +2,9 @@
 //!
 //! `cargo run -p egui-md-app [fichier.md]`
 
+// Pas de console sous Windows en build release (le debug garde le terminal pour les logs).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[cfg(target_os = "linux")]
 mod dnd;
 mod export;
@@ -863,6 +866,10 @@ fn main() -> eframe::Result {
     // absolu : le dossier du document (images collées, liens relatifs, fichiers récents) en dépend
     let path = std::env::args().nth(1).map(|a| std::path::absolute(&a).unwrap_or_else(|_| PathBuf::from(a)));
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1000.0, 760.0]).with_min_inner_size([480.0, 360.0]).with_title("Markdown").with_app_id("egui-md-app");
+    // l'icône de la fenêtre et de la barre des tâches (celle de l'exe vient de `build.rs`)
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/app_icon/egui-md-app_256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     if cfg!(target_os = "macos") {
         // le contenu passe sous la barre de titre ; les boutons de la fenêtre restent
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);

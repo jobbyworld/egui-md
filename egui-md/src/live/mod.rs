@@ -721,8 +721,9 @@ impl MarkdownEditor {
         if let Some(y) = self.pending_scroll.take() {
             area = area.vertical_scroll_offset(y);
         }
-        let scrolled = area.show(ui, |ui| {
-            out = Some(self.show_flow(ui));
+        // l'éditeur remplit la hauteur visible : un clic sous la dernière ligne (focus, menu du clic droit) lui revient
+        let scrolled = area.show_viewport(ui, |ui, viewport| {
+            out = Some(with_text_size(ui, self.text_size, |ui| self.show_flow_inner(ui, viewport.height())));
         });
         self.scroll_offset = scrolled.state.clamped_offset().y;
         if self.floating_toc {
@@ -758,10 +759,12 @@ impl MarkdownEditor {
 
     /// L'éditeur dans le flux de l'`ui` (la zone de défilement est celle de l'hôte).
     pub fn show_flow(&mut self, ui: &mut Ui) -> Output {
-        with_text_size(ui, self.text_size, |ui| self.show_flow_inner(ui))
+        with_text_size(ui, self.text_size, |ui| self.show_flow_inner(ui, 0.0))
     }
 
-    fn show_flow_inner(&mut self, ui: &mut Ui) -> Output {
+    /// `min_height` : la hauteur que la zone de saisie occupe au moins (la hauteur visible quand l'éditeur a sa
+    /// propre zone de défilement).
+    fn show_flow_inner(&mut self, ui: &mut Ui, min_height: f32) -> Output {
         // la fenêtre de saisie d'abord : ce qu'elle écrit compte dans `changed` de ce rendu
         self.dialog_ui(ui.ctx());
         #[cfg(feature = "svg-text")]
@@ -806,7 +809,7 @@ impl MarkdownEditor {
         let (key, mut lay) = self.layout(&Frame { ui, th: &th, width, focused }, prev);
         lay.prepare(visible.clone());
 
-        let (full, _) = ui.allocate_exact_size(vec2(avail, lay.height.max(th.base * 2.0)), Sense::hover());
+        let (full, _) = ui.allocate_exact_size(vec2(avail, lay.height.max(th.base * 2.0).max(min_height)), Sense::hover());
         let rect = Rect::from_min_size(origin.to_pos2(), vec2(width, full.height()));
         let resp = ui.interact(full, id, Sense::click_and_drag());
         // Cmd/Ctrl tenu (état courant ou modificateurs de l'appui) : suivre le lien
