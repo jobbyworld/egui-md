@@ -132,7 +132,7 @@ pub struct MarkdownEditor {
     floating_toc: bool,
     /// taille du texte normal (titres et code en sont des multiples) ; `None` : celle de l'`ui` de l'hôte
     text_size: Option<f32>,
-    /// feuille de style (tailles, graisses, citations)
+    /// feuille de style (tailles, graisses, citations, chevrons)
     sheet: Rc<crate::StyleSheet>,
     toc: FloatingToc,
     toc_items: Vec<TocItem>,
@@ -568,12 +568,21 @@ impl MarkdownEditor {
 
     /// Largeur de la marge de gauche (numéros de titres).
     fn gutter(&self) -> f32 {
-        if self.opts.source || !self.opts.heading_numbers { 0.0 } else { NUMBERS_W }
+        if self.opts.source {
+            return 0.0;
+        }
+        let numbers = if self.opts.heading_numbers { NUMBERS_W } else { 0.0 };
+        numbers + if self.folds_left() { CHEVRON_W } else { 0.0 }
+    }
+
+    /// Chevrons de repli des titres dans la marge de gauche ([`crate::FoldSide::Left`]).
+    fn folds_left(&self) -> bool {
+        self.opts.fold_sections && self.sheet.fold_side == crate::FoldSide::Left
     }
 
     /// Largeur de la marge de droite (chevrons de repli des titres : à gauche, ils croiseraient le sommaire flottant).
     fn right_gutter(&self) -> f32 {
-        if self.opts.source || !self.opts.fold_sections { 0.0 } else { CHEVRON_W }
+        if self.opts.source || !self.opts.fold_sections || self.folds_left() { 0.0 } else { CHEVRON_W }
     }
 
     /// Types, éditeurs et format des propriétés du frontmatter (voir [`PropertyHost`]).
@@ -1655,17 +1664,21 @@ impl MarkdownEditor {
             // marge : numéro de section et chevron de repli des titres
             if let (false, LineKind::Heading(level), Some(no)) = (self.opts.source, &l.kind, &l.heading_no) {
                 let cy = o.y + row0;
+                // bord gauche du numéro dans la marge (le chevron de gauche se place devant)
+                let mut margin_x = rect.min.x - 4.0;
                 if self.opts.margin_numbers && !self.exporting {
                     let font = th.text_font((th.heading_size(*level as usize) * 0.62).max(th.base * 0.8), crate::Weight::Regular, false).0;
-                    painter.text(pos2(rect.min.x - 8.0, cy), Align2::RIGHT_CENTER, no, font, Color32::from_gray(140));
+                    let r = painter.text(pos2(rect.min.x - 8.0, cy), Align2::RIGHT_CENTER, no, font, Color32::from_gray(140));
+                    margin_x = r.min.x - 4.0;
                 }
                 if self.opts.fold_sections && !self.exporting
                     && let Some(gi) = lay.heading_index(i)
                 {
-                    let hit = Rect::from_center_size(pos2(rect.max.x + CHEVRON_W / 2.0, cy), vec2(18.0, 18.0));
+                    let cx = if self.folds_left() { margin_x - 9.0 } else { rect.max.x + CHEVRON_W / 2.0 };
+                    let hit = Rect::from_center_size(pos2(cx, cy), vec2(18.0, 18.0));
                     let r = ui.interact(hit, egui::Id::new(("live_fold", self.id_salt, gi)), Sense::click());
                     let folded = self.folded.contains(&gi);
-                    // à droite du titre : visible au survol de sa ligne, ou replié
+                    // visible au survol de la ligne du titre, ou replié
                     let line = Rect::from_min_max(pos2(full.min.x, top), pos2(full.max.x, top + v.h));
                     let near = ui.rect_contains_pointer(line) || r.hovered();
                     if folded || near {
