@@ -57,6 +57,7 @@ qu'on peut changer seul :
 | Gras | gras | demi-gras |
 | Citations (`quote`) | barre grise de 3 px | barre d'accent de 2 px |
 | Admonitions (`callout`) | `CalloutLook::Bar`, couleurs Material | `CalloutLook::Card` (carte, icône), couleurs d'Obsidian |
+| Frontmatter (`properties`) | `PropertiesLook::Lines` | `PropertiesLook::Grid` (titre repliable, icône du type, étiquettes teintées) |
 | Chevrons de repli (`fold_side`) | `FoldSide::Right` | `FoldSide::Left` |
 
 ```rust
