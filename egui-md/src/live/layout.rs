@@ -112,6 +112,8 @@ pub const CODE_PAD_X: f32 = 14.0;
 /// hauteur d'une fence masquée : la marge haute et basse du cadre d'un bloc de code
 pub const FENCE_H: f32 = 12.0;
 pub const LIST_W: f32 = 26.0;
+/// Marge intérieure haute et basse d'une admonition en carte.
+pub const CARD_PAD: f32 = 8.0;
 
 /// Caches conservés d'une frame à l'autre.
 #[derive(Default)]
@@ -323,6 +325,11 @@ impl Layout {
             LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
             _ => 0.0,
         };
+        // admonition en carte : marge en haut de la carte, place de l'icône devant le titre
+        if let Some((_, true, _)) = self.card_line(i) {
+            pad_top += CARD_PAD;
+            x += self.card_icon_w();
+        }
         if self.opts.source {
             x = 4.0;
             pad_top = 0.0;
@@ -445,10 +452,36 @@ impl Layout {
         if self.opts.source {
             return 0.0;
         }
-        match self.st.lines[i].kind {
+        let card = match self.card_line(i) {
+            Some((_, _, true)) => CARD_PAD,
+            _ => 0.0,
+        };
+        card + match self.st.lines[i].kind {
             LineKind::Heading(h) if h <= 2 => self.th.base * 0.3,
             _ => 0.0,
         }
+    }
+
+    /// Ligne d'une admonition rendue en carte ([`crate::CalloutLook::Card`]) : (widget, première ligne, dernière
+    /// ligne visible de la carte).
+    pub fn card_line(&self, i: usize) -> Option<(usize, bool, bool)> {
+        if self.opts.source || self.th.sheet.callout.look != crate::CalloutLook::Card {
+            return None;
+        }
+        let k = self.st.lines[i].widget?;
+        let w = &self.st.widgets[k];
+        if !matches!(w.kind, WidgetKind::Callout { .. }) {
+            return None;
+        }
+        let first = i == w.lines.start;
+        let folded = self.callout_folded(k) == Some(true) && !self.wrev.get(k).copied().unwrap_or(false);
+        let last = i + 1 == w.lines.end || (first && folded);
+        Some((k, first, last))
+    }
+
+    /// Largeur réservée à l'icône devant le titre d'une admonition en carte.
+    pub fn card_icon_w(&self) -> f32 {
+        (self.th.base * 1.5).round()
     }
 
     /// Met en page les lignes de la plage verticale `y` (relative) et corrige les positions ;
@@ -622,7 +655,8 @@ impl Layout {
             && let WidgetKind::Callout { ty, title, .. } = &self.st.widgets[k].kind
             && i == self.st.widgets[k].lines.start
         {
-            let (color, default) = crate::style::callout_style(ty);
+            let default = crate::style::callout_style(ty).1;
+            let color = th.sheet.callout_color(ty, th.dark);
             let s = &text[content..l.end];
             let mut m = s.find(']').map_or(0, |x| x + 1);
             if s[m..].starts_with(['+', '-']) {
@@ -712,6 +746,8 @@ impl Layout {
         let fence = matches!(l.kind, LineKind::Code { fence: true, .. });
         let heading_weight = match l.kind {
             LineKind::Heading(h) if !self.opts.source => Some(th.sheet.heading_weight(h as usize)),
+            // titre d'une admonition en carte : demi-gras, comme Obsidian
+            _ if callout.is_some() && self.card_line(i).is_some() => Some(Weight::SemiBold),
             _ => None,
         };
         let fmt = |f: u16| {

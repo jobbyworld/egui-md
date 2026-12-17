@@ -132,7 +132,7 @@ pub struct MarkdownEditor {
     floating_toc: bool,
     /// taille du texte normal (titres et code en sont des multiples) ; `None` : celle de l'`ui` de l'hôte
     text_size: Option<f32>,
-    /// feuille de style (tailles, graisses, citations, chevrons)
+    /// feuille de style (tailles, graisses, citations, admonitions, chevrons)
     sheet: Rc<crate::StyleSheet>,
     toc: FloatingToc,
     toc_items: Vec<TocItem>,
@@ -1451,9 +1451,28 @@ impl MarkdownEditor {
         let width = rect.width();
         let mut dirty = false;
         let mut framed: Option<usize> = None;
+        let mut carded: Option<usize> = None;
         for i in lines {
             let l = &lay.st.lines[i];
             let v = &lay.views[i];
+            // admonition en carte : une seule carte arrondie pour toute l'admonition (blocs inclus), dessinée avant sa
+            // première ligne visible, sous les cadres des blocs de code qu'elle contient
+            if let Some((k, _, _)) = lay.card_line(i)
+                && carded != Some(k)
+            {
+                carded = Some(k);
+                let w = &lay.st.widgets[k];
+                if let WidgetKind::Callout { ty, .. } = &w.kind {
+                    let bottom = w.lines.clone().filter(|&j| lay.views[j].h > 0.0).map(|j| lay.views[j].y + lay.views[j].h - lay.views[j].extra).fold(f32::MIN, f32::max);
+                    if bottom > f32::MIN {
+                        let depth = lay.st.lines[w.lines.start].cls.quote.saturating_sub(1);
+                        let x0 = rect.min.x + depth as f32 * lay.quote_indent();
+                        let r = Rect::from_min_max(pos2(x0, origin.y + lay.views[w.lines.start].y), pos2(rect.max.x, origin.y + bottom));
+                        let c = th.sheet.callout_color(ty, th.dark);
+                        painter.rect_filled(r, th.sheet.callout.radius, c.gamma_multiply(th.sheet.callout.fill));
+                    }
+                }
+            }
             // bloc de code : un seul cadre arrondi pour tout le bloc, dessiné avant sa première ligne visible
             if let LineKind::Code { block, .. } = l.kind
                 && framed != Some(block)
@@ -1625,9 +1644,21 @@ impl MarkdownEditor {
                 let w = &lay.st.widgets[k];
                 match &w.kind {
                     WidgetKind::Callout { ty, .. } => {
-                        let (c, _) = crate::style::callout_style(ty);
-                        painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(0.12));
-                        painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
+                        let c = th.sheet.callout_color(ty, th.dark);
+                        match lay.card_line(i) {
+                            // carte (déjà peinte) : l'icône du type devant le titre
+                            Some((_, true, _)) => {
+                                // le bord gauche de l'icône sur celui du texte de l'admonition
+                                let size = th.base * 1.05;
+                                let at = pos2(o.x - lay.card_icon_w() + size * 0.5, o.y + row0);
+                                crate::style::paint_callout_icon(&painter, at, size, ty, c);
+                            }
+                            Some(_) => {}
+                            None => {
+                                painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(th.sheet.callout.fill));
+                                painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
+                            }
+                        }
                         callout = Some(c);
                         // admonition repliable : un chevron à droite du titre la (dé)plie ; dans le rendu statique (PDF),
                         // seulement au survol du titre
