@@ -1043,7 +1043,6 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "emojis",
- "epaint",
  "md-core",
  "mermaid-svg",
  "png",

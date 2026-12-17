@@ -79,16 +79,3 @@ pub fn load(family: &str) -> Result<Faces, String> {
     })
 }
 
-/// La police d'émojis en couleur du système (Noto Color Emoji…), si fontconfig en connaît une.
-pub fn color_emoji() -> Option<egui::FontData> {
-    let out = Command::new("fc-match").arg("-f").arg("%{color}|%{file}|%{index}").arg("emoji:color=true").output().ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let mut parts = text.splitn(3, '|');
-    let (color, file, index) = (parts.next()?, parts.next()?, parts.next()?);
-    if color != "True" {
-        return None;
-    }
-    let mut data = egui::FontData::from_owned(std::fs::read(file).ok()?);
-    data.index = index.trim().parse::<u32>().ok()? & 0xffff;
-    Some(data)
-}

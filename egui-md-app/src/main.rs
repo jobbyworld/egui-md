@@ -68,8 +68,6 @@ struct App {
     text_font: String,
     /// familles du système proposées (avec un vrai gras et un vrai italique)
     system_fonts: Vec<String>,
-    /// police d'émojis en couleur du système, en dernier recours de toutes les familles
-    color_emoji: Option<std::sync::Arc<egui::FontData>>,
     source: bool,
     export: export::Settings,
     export_open: bool,
@@ -128,10 +126,6 @@ impl App {
             system_fonts: system_fonts::available(),
             #[cfg(not(unix))]
             system_fonts: vec![],
-            #[cfg(unix)]
-            color_emoji: system_fonts::color_emoji().map(std::sync::Arc::new),
-            #[cfg(not(unix))]
-            color_emoji: None,
             source: false,
             export: get("export").map(|s| export::Settings::parse(&s)).unwrap_or_default(),
             export_open: false,
@@ -534,10 +528,6 @@ impl App {
     fn apply_text_font(&mut self, ctx: &egui::Context) -> Result<(), String> {
         let faces = self.text_faces().inspect_err(|_| self.text_font = INTER.into());
         let mut defs = ctx.fonts(|f| f.definitions().clone());
-        // les émojis en couleur d'abord : les familles du texte reprennent les polices de secours de l'interface
-        if let Some(emoji) = &self.color_emoji {
-            egui_md::fonts::add_fallback(&mut defs, "color-emoji", emoji.clone());
-        }
         let chosen = faces.clone().ok().flatten().unwrap_or_else(egui_md::fonts::Faces::inter);
         egui_md::fonts::apply(&mut defs, &chosen);
         ctx.set_fonts(defs);

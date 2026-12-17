@@ -153,18 +153,6 @@ pub fn apply(defs: &mut egui::FontDefinitions, faces: &Faces) {
     }
 }
 
-/// Ajoute une police de secours à toutes les familles, juste après leur police principale (une police
-/// d'émojis en couleur, par exemple : egui prend chaque caractère dans la première police de la famille qui l'a,
-/// et les polices de secours d'egui ont des émojis en noir et blanc). Sans effet si elle y est déjà.
-pub fn add_fallback(defs: &mut egui::FontDefinitions, name: &str, data: std::sync::Arc<egui::FontData>) {
-    defs.font_data.entry(name.to_owned()).or_insert(data);
-    for list in defs.families.values_mut() {
-        if !list.iter().any(|n| n == name) {
-            list.insert(list.len().min(1), name.to_owned());
-        }
-    }
-}
-
 /// Déclare les familles [`REGULAR`], [`ITALIC`], [`SEMIBOLD`] et [`BOLD`] avec Inter, chacune suivie des polices
 /// proportionnelles de l'hôte (émojis, symboles, autres écritures). Sans effet si l'hôte les a déjà déclarées
 /// (par exemple avec [`set`]) ; les polices de l'interface ne changent pas.
