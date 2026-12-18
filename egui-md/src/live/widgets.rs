@@ -536,21 +536,28 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
         if f & (1 << 9) == 0 {
             let f8 = f as u8;
             let link = f8 & (LINK | WIKI) != 0;
+            let bold = f8 & BOLD != 0;
+            let weight = if bold { th.sheet.bold_weight } else { crate::Weight::Regular };
+            let (font_id, skew) = if f8 & CODE != 0 {
+                (FontId::monospace(size * th.sheet.inline_code_scale), f8 & ITAL != 0)
+            } else {
+                th.text_font(size, weight, f8 & ITAL != 0)
+            };
             job.append(
                 &s[a..b],
                 0.0,
                 TextFormat {
-                    font_id: if f8 & CODE != 0 { FontId::monospace(size * 0.92) } else { FontId::proportional(size) },
+                    font_id,
                     color: if f8 & MENTION != 0 {
                         th.accent
                     } else if link {
                         th.link
-                    } else if f8 & BOLD != 0 {
+                    } else if bold && !th.real_bold() {
                         th.strong
                     } else {
                         color
                     },
-                    italics: f8 & ITAL != 0,
+                    italics: skew,
                     background: if f8 & CODE != 0 {
                         th.code_bg
                     } else if f8 & MARK != 0 {
@@ -569,7 +576,7 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
         a = b;
     }
     if job.text.is_empty() {
-        job.append("", 0.0, TextFormat { font_id: FontId::proportional(size), color, ..Default::default() });
+        job.append("", 0.0, TextFormat { font_id: th.text_font(size, crate::Weight::Regular, false).0, color, ..Default::default() });
     }
     job
 }
@@ -708,8 +715,13 @@ pub fn col_widths(t: &table::Table, th: &Theme, avail: f32) -> Vec<f32> {
     let n = t.ncols().max(1);
     let mut widths: Vec<f32> = (0..n)
         .map(|c| {
-            let chars = std::iter::once(&t.header).chain(t.rows.iter()).filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(1);
-            (chars as f32 * th.base * 0.55 + 16.0).clamp(48.0, 420.0)
+            // la largeur du plus long contenu de la colonne, mesurée dans la police du texte
+            let text_w = std::iter::once(&t.header)
+                .chain(t.rows.iter())
+                .filter_map(|r| r.get(c))
+                .map(|s| th.ctx.fonts_mut(|f| f.layout_job(rich_job(s, th, th.base, th.text, f32::INFINITY))).size().x)
+                .fold(0.0, f32::max);
+            (text_w.ceil() + 18.0).clamp(48.0, 420.0)
         })
         .collect();
     let total: f32 = widths.iter().sum();

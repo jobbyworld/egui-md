@@ -6,8 +6,10 @@ license = "MIT"
 description = "Export PDF d'egui-md : le document dessiné par egui-md hors écran, découpé en pages et écrit avec craft-pdf"
 
 [features]
-default = ["mermaid", "syntect"]
+default = ["mermaid", "syntect", "fonts"]
 mermaid = ["egui-md/mermaid"]
+## vrai gras et vrai italique (Inter, embarqué dans le PDF)
+fonts = ["egui-md/fonts"]
 syntect = ["egui-md/syntect"]
 
 [dependencies]

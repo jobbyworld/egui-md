@@ -15,10 +15,13 @@ mod a11y;
 pub mod attach;
 mod code;
 mod floating_toc;
+/// Polices du vrai gras et du vrai italique (Inter avec la feature `fonts`).
+pub mod fonts;
 mod live;
 mod media;
 mod props;
 mod style;
+mod stylesheet;
 #[cfg(feature = "svg-text")]
 mod svgtext;
 mod table;
@@ -34,6 +37,7 @@ pub use live::model;
 pub use md_core;
 pub use md_core::NumberingState;
 pub use props::{PropCtx, PropType, PropertyHost, TypeMap};
+pub use stylesheet::{QuoteBar, QuoteStyle, StyleSheet, TextFonts, Weight};
 use std::collections::HashMap;
 use std::sync::Arc;
 

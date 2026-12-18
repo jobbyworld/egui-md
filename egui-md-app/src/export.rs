@@ -202,15 +202,19 @@ impl Running {
 }
 
 /// Lance l'export de `text` (le document `path`, s'il en a un) vers `out`.
-pub fn start(ctx: &egui::Context, text: String, path: Option<PathBuf>, out: PathBuf, settings: &Settings) -> Running {
+pub fn start(ctx: &egui::Context, text: String, path: Option<PathBuf>, out: PathBuf, settings: &Settings, sheet: egui_md::StyleSheet, faces: Option<egui_md::fonts::Faces>) -> Running {
     let (tx, rx) = mpsc::channel();
     let stem = path.as_deref().and_then(Path::file_stem).map(|s| s.to_string_lossy().into_owned());
-    let options = settings.options(stem);
+    let mut options = settings.options(stem);
+    // le PDF a la police de l'écran
+    options.text_faces = faces;
     let ctx = ctx.clone();
     let target = out.clone();
     std::thread::spawn(move || {
         let result = (|| {
             let mut editor = egui_md::MarkdownEditor::new(&text);
+            // le PDF a le rendu de l'écran
+            editor.set_style_sheet(sheet);
             let root = path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
             let vault = crate::vault::Vault::new(root);
             crate::vault::attach(&mut editor, path.as_deref(), &vault);

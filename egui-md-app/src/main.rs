@@ -9,6 +9,9 @@
 mod dnd;
 mod export;
 mod paste;
+/// polices du système (fontconfig) : sous Linux seulement
+#[cfg(target_os = "linux")]
+mod system_fonts;
 mod toolbar;
 mod vault;
 
@@ -19,6 +22,11 @@ use eframe::egui::{self, Button, RichText, Vec2};
 use egui_md::{BlockKind, Command, MarkdownEditor};
 use toolbar::{shortcut, tinted};
 use vault::Vault;
+
+/// Nom de la police intégrée (choix « police du texte »).
+const INTER: &str = "Inter";
+/// Nom de la police d'egui (choix « police du texte ») : le texte garde la police de l'interface, ses émojis compris.
+const EGUI_FONT: &str = "egui";
 
 const WIDTHS: [(&str, Option<f32>); 4] =
     [("Étroite", Some(640.0)), ("Normale", Some(760.0)), ("Large", Some(960.0)), ("Pleine largeur", None)];
@@ -53,6 +61,12 @@ struct App {
     toolbar: bool,
     numbers: bool,
     floating_toc: bool,
+    /// feuille de style : « egui-md » ou « rustidian »
+    sheet: String,
+    /// police du texte : « Inter » (intégrée) ou une famille du système
+    text_font: String,
+    /// familles du système proposées (avec un vrai gras et un vrai italique)
+    system_fonts: Vec<String>,
     source: bool,
     export: export::Settings,
     export_open: bool,
@@ -99,6 +113,12 @@ impl App {
             toolbar: flag("toolbar", true),
             numbers: flag("numbers", false),
             floating_toc: flag("floating_toc", true),
+            sheet: get("sheet").filter(|s| s == "rustidian").unwrap_or_else(|| "egui-md".into()),
+            text_font: get("text_font").unwrap_or_else(|| INTER.into()),
+            #[cfg(target_os = "linux")]
+            system_fonts: system_fonts::available(),
+            #[cfg(not(target_os = "linux"))]
+            system_fonts: vec![],
             source: false,
             export: get("export").map(|s| export::Settings::parse(&s)).unwrap_or_default(),
             export_open: false,
@@ -112,6 +132,9 @@ impl App {
             title: String::new(),
         };
         cc.egui_ctx.set_theme(app.theme);
+        if let Err(e) = app.apply_text_font(&cc.egui_ctx) {
+            app.say(&cc.egui_ctx, e, None);
+        }
         match path {
             Some(p) => app.open_path(p),
             None => app.load(None, String::new()),
@@ -146,6 +169,7 @@ impl App {
         ed.set_image_picker(true);
         ed.set_floating_toc(self.floating_toc);
         ed.set_heading_numbers(self.numbers);
+        ed.set_style_sheet(self.style_sheet());
         ed.set_max_width(self.width);
         ed.set_source_mode(self.source);
         ed.request_focus();
@@ -247,7 +271,7 @@ impl App {
             d = d.set_directory(dir);
         }
         if let Some(out) = d.save_file() {
-            self.exporting = Some(export::start(ctx, self.ed.text().to_string(), self.path.clone(), out, &self.export));
+            self.exporting = Some(export::start(ctx, self.ed.text().to_string(), self.path.clone(), out, &self.export, self.style_sheet(), self.text_faces().ok().flatten()));
             self.say(ctx, "Export PDF en cours…", None);
         }
     }
@@ -481,9 +505,40 @@ impl App {
         self.ed.open_task_dialog();
     }
 
+    /// Les polices du texte choisies (`None` : Inter, intégrée, ou la police d'egui).
+    fn text_faces(&self) -> Result<Option<egui_md::fonts::Faces>, String> {
+        if self.text_font == INTER || self.text_font == EGUI_FONT {
+            return Ok(None);
+        }
+        #[cfg(target_os = "linux")]
+        return system_fonts::load(&self.text_font).map(Some);
+        #[cfg(not(target_os = "linux"))]
+        Err(format!("{} : polices du système indisponibles", self.text_font))
+    }
+
+    /// Déclare les polices du texte choisies ; en cas d'échec, revient à Inter.
+    fn apply_text_font(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let faces = self.text_faces().inspect_err(|_| self.text_font = INTER.into());
+        let mut defs = ctx.fonts(|f| f.definitions().clone());
+        let chosen = faces.clone().ok().flatten().unwrap_or_else(egui_md::fonts::Faces::inter);
+        egui_md::fonts::apply(&mut defs, &chosen);
+        ctx.set_fonts(defs);
+        faces.map(|_| ())
+    }
+
+    /// La feuille de style choisie ; avec la police d'egui, le texte garde celle de l'interface.
+    fn style_sheet(&self) -> egui_md::StyleSheet {
+        let mut sheet = if self.sheet == "rustidian" { egui_md::StyleSheet::rustidian() } else { egui_md::StyleSheet::egui_md() };
+        if self.text_font == EGUI_FONT {
+            sheet.fonts = egui_md::TextFonts::Host;
+        }
+        sheet
+    }
+
     fn apply_view(&mut self) {
         self.ed.set_floating_toc(self.floating_toc);
         self.ed.set_heading_numbers(self.numbers);
+        self.ed.set_style_sheet(self.style_sheet());
         self.ed.set_max_width(self.width);
         self.ed.set_source_mode(self.source);
     }
@@ -613,6 +668,33 @@ impl App {
                     }
                 }
             });
+            ui.menu_button("Feuille de style", |ui| {
+                for (key, label) in [("egui-md", "egui-md"), ("rustidian", "Rustidian")] {
+                    if ui.add(Button::selectable(self.sheet == key, label).frame_when_inactive(false)).clicked() {
+                        self.sheet = key.into();
+                        self.apply_view();
+                        ui.close();
+                    }
+                }
+            });
+            ui.menu_button("Police du texte", |ui| {
+                let names: Vec<String> = [EGUI_FONT, INTER].map(String::from).into_iter().chain(self.system_fonts.iter().cloned()).collect();
+                for name in names {
+                    let label = match name.as_str() {
+                        EGUI_FONT => "Police d'egui (comme l'interface)".to_string(),
+                        INTER => "Inter (intégrée)".to_string(),
+                        _ => format!("{name} (système)"),
+                    };
+                    if ui.add(Button::selectable(self.text_font == name, label).frame_when_inactive(false)).clicked() {
+                        self.text_font = name;
+                        if let Err(e) = self.apply_text_font(ui.ctx()) {
+                            self.say(ui.ctx(), e, None);
+                        }
+                        self.apply_view();
+                        ui.close();
+                    }
+                }
+            });
             ui.separator();
             let mut changed = false;
             changed |= ui.checkbox(&mut self.source, "Source Markdown").changed();
@@ -677,6 +759,8 @@ impl App {
         storage.set_string("toolbar", self.toolbar.to_string());
         storage.set_string("numbers", self.numbers.to_string());
         storage.set_string("floating_toc", self.floating_toc.to_string());
+        storage.set_string("sheet", self.sheet.clone());
+        storage.set_string("text_font", self.text_font.clone());
         storage.set_string("export", self.export.encode());
         storage.set_string("recent", self.recent.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
     }

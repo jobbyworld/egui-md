@@ -46,6 +46,28 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 | Recherche | Cmd+F, Entrée / Cmd+G, remplacer, tout remplacer (une étape d'annulation) |
 | Export | `show_static(ui) -> StaticLayout` : tout le document sans état d'édition (titres et liens positionnés) pour le PDF |
 
+## Feuille de style et polices
+
+`set_style_sheet(StyleSheet)` règle le rendu ; deux feuilles toutes faites, et chaque réglage est un champ public
+qu'on peut changer seul :
+
+| | `StyleSheet::egui_md()` (défaut) | `StyleSheet::rustidian()` |
+|---|---|---|
+| Titres | ×1,8 / 1,43 / 1,15 / 1,05, H1–H2 gras | ×1,8 / 1,6 / 1,42 / 1,27 (Obsidian), H1 gras, les autres demi-gras |
+| Gras | gras | demi-gras |
+| Citations (`quote`) | barre grise de 3 px | barre d'accent de 2 px |
+
+```rust
+let mut sheet = egui_md::StyleSheet::egui_md();
+sheet.heading_scale = egui_md::StyleSheet::rustidian().heading_scale; // les titres de Rustidian, le reste à l'identique
+editor.set_style_sheet(sheet);
+```
+
+Le vrai gras et le vrai italique viennent des familles `egui_md::fonts::{REGULAR, ITALIC, SEMIBOLD, BOLD}` : avec la
+feature `fonts` (par défaut), l'éditeur les déclare avec Inter à son premier affichage (`fonts::install`) ; un hôte
+peut déclarer ses propres polices sous ces noms. `TextFonts::Host` garde la police de l'hôte (gras en couleur,
+italique simulé). Le PDF embarque les mêmes polices.
+
 ## Hooks de l'hôte
 
 | API | Rôle |
@@ -62,7 +84,8 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 
 ## Features Cargo (`egui-md`)
 
-`default = ["syntect", "mermaid", "emoji", "svg-text"]` — chacune se désactive (`default-features = false`).
+`default = ["syntect", "mermaid", "emoji", "svg-text", "fonts"]` — chacune se désactive (`default-features = false`).
+`fonts` embarque Inter (normal, italique, demi-gras, gras ; ~2,4 Mo, SIL OFL 1.1, `egui-md/assets/fonts/LICENSE-Inter.txt`).
 
 ## Performances (release)
 
