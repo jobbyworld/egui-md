@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="480" height="140" viewBox="0 0 480 140">
+  <a xlink:href="#Mermaid"><rect x="20" y="30" width="130" height="60" rx="10" fill="#4da2ff"/><text x="85" y="66" font-size="16" text-anchor="middle" fill="white" font-family="sans-serif">Mermaid</text></a>
+  <a xlink:href="[[05-code]]"><rect x="175" y="30" width="130" height="60" rx="10" fill="#5be08a"/><text x="240" y="66" font-size="16" text-anchor="middle" fill="white" font-family="sans-serif">Code</text></a>
+  <a xlink:href="https://github.com/emilk/egui"><rect x="330" y="30" width="130" height="60" rx="10" fill="#ffb648"/><text x="395" y="66" font-size="16" text-anchor="middle" fill="white" font-family="sans-serif">egui</text></a>
+  <text x="240" y="120" font-size="12" text-anchor="middle" fill="#888" font-family="sans-serif">Image SVG : chaque rectangle est un lien (Cmd/Ctrl+clic)</text>
+</svg>

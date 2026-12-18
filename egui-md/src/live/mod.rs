@@ -525,7 +525,7 @@ impl MarkdownEditor {
         self.opts.fold_base = self.numbering_start.count;
     }
 
-    /// Feuille de style : [`crate::StyleSheet::egui_md`] par défaut, ou [`crate::StyleSheet::rustidian`], ou une
+    /// Feuille de style : [`crate::StyleSheet::default`] (le rendu de Rustidian), [`crate::StyleSheet::egui_md`] (l'ancien rendu), ou une
     /// feuille composée (chaque réglage est un champ public).
     pub fn set_style_sheet(&mut self, sheet: crate::StyleSheet) {
         if *self.sheet != sheet {

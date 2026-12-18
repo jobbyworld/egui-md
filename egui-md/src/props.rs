@@ -583,13 +583,29 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                     RichText::new(format!("Propriétés ({})", parsed.entries.len())).color(th.weak)
                 };
                 let lresp = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
-                // le chevron à droite (la marge de gauche est celle du sommaire flottant)
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (cr, cresp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
-                    crate::style::chevron(ui, cr, open, if cresp.hovered() || lresp.hovered() { th.strong } else { th.weak });
+                let left = th.sheet.fold_side == crate::FoldSide::Left;
+                if left {
+                    // comme les titres : le chevron dans la marge de gauche, au survol du panneau quand c'est ouvert,
+                    // toujours là quand c'est replié
+                    let hit = egui::Rect::from_center_size(egui::pos2(lresp.rect.left() - 13.0, lresp.rect.center().y), egui::vec2(18.0, 18.0));
+                    let cresp = ui.interact(hit, base.with("fold-left"), egui::Sense::click());
+                    if !open || panel_hovered || cresp.hovered() || lresp.hovered() {
+                        crate::style::chevron(ui, hit.shrink(3.0), open, if cresp.hovered() || lresp.hovered() { th.strong } else { th.weak });
+                    }
                     crate::a11y::label(ui.ctx(), cresp.id, if open { "Replier les propriétés" } else { "Déplier les propriétés" });
                     if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || lresp.clicked() {
                         *p.open = !open;
+                    }
+                }
+                // le chevron à droite (la marge de gauche est celle du sommaire flottant)
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !left {
+                        let (cr, cresp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                        crate::style::chevron(ui, cr, open, if cresp.hovered() || lresp.hovered() { th.strong } else { th.weak });
+                        crate::a11y::label(ui.ctx(), cresp.id, if open { "Replier les propriétés" } else { "Déplier les propriétés" });
+                        if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || lresp.clicked() {
+                            *p.open = !open;
+                        }
                     }
                     if has_raw {
                         let label = if raw_mode { "formulaire" } else { "source YAML" };

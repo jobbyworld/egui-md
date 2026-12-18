@@ -63,7 +63,7 @@ struct App {
     floating_toc: bool,
     /// sections repliables (chevron devant ou après chaque titre)
     folds: bool,
-    /// feuille de style : « egui-md » ou « rustidian »
+    /// feuille de style : « default » (Rustidian) ou « egui-md » (l'ancienne)
     sheet: String,
     /// rendu des admonitions imposé (sinon celui de la feuille)
     callouts: Option<egui_md::CalloutLook>,
@@ -118,7 +118,7 @@ impl App {
             numbers: flag("numbers", false),
             floating_toc: flag("floating_toc", true),
             folds: flag("folds", true),
-            sheet: get("sheet").filter(|s| s == "rustidian").unwrap_or_else(|| "egui-md".into()),
+            sheet: get("style_sheet").filter(|s| s == "egui-md").unwrap_or_else(|| "default".into()),
             callouts: match get("callouts").as_deref() {
                 Some("bar") => Some(egui_md::CalloutLook::Bar),
                 Some("card") => Some(egui_md::CalloutLook::Card),
@@ -540,7 +540,7 @@ impl App {
     /// La feuille de style choisie, avec le rendu des admonitions imposé s'il y en a un ; avec la police d'egui, le
     /// texte garde celle de l'interface.
     fn style_sheet(&self) -> egui_md::StyleSheet {
-        let mut sheet = if self.sheet == "rustidian" { egui_md::StyleSheet::rustidian() } else { egui_md::StyleSheet::egui_md() };
+        let mut sheet = if self.sheet == "egui-md" { egui_md::StyleSheet::egui_md() } else { egui_md::StyleSheet::default() };
         if self.text_font == EGUI_FONT {
             sheet.fonts = egui_md::TextFonts::Host;
         }
@@ -685,7 +685,7 @@ impl App {
                 }
             });
             ui.menu_button("Feuille de style", |ui| {
-                for (key, label) in [("egui-md", "egui-md"), ("rustidian", "Rustidian")] {
+                for (key, label) in [("default", "Par défaut"), ("egui-md", "egui-md (ancien)")] {
                     if ui.add(Button::selectable(self.sheet == key, label).frame_when_inactive(false)).clicked() {
                         self.sheet = key.into();
                         self.apply_view();
@@ -786,7 +786,7 @@ impl App {
         storage.set_string("numbers", self.numbers.to_string());
         storage.set_string("floating_toc", self.floating_toc.to_string());
         storage.set_string("folds", self.folds.to_string());
-        storage.set_string("sheet", self.sheet.clone());
+        storage.set_string("style_sheet", self.sheet.clone());
         storage.set_string("text_font", self.text_font.clone());
         storage.set_string(
             "callouts",

@@ -1258,7 +1258,7 @@ fn snapshot_sheet_egui_md() {
 }
 
 #[test]
-fn snapshot_sheet_rustidian() {
-    let mut h = sheet_harness(egui_md::StyleSheet::rustidian());
-    h.snapshot("sheet_rustidian");
+fn snapshot_sheet_default() {
+    let mut h = sheet_harness(egui_md::StyleSheet::default());
+    h.snapshot("sheet_default");
 }

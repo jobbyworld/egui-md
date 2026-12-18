@@ -52,18 +52,18 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 `set_style_sheet(StyleSheet)` règle le rendu ; deux feuilles toutes faites, et chaque réglage est un champ public
 qu'on peut changer seul :
 
-| | `StyleSheet::egui_md()` (défaut) | `StyleSheet::rustidian()` |
+| | `StyleSheet::default()` (d'après Rustidian) | `StyleSheet::egui_md()` (l'ancien rendu) |
 |---|---|---|
-| Titres | ×1,8 / 1,43 / 1,15 / 1,05, H1–H2 gras | ×1,8 / 1,6 / 1,42 / 1,27 (Obsidian), H1 gras, les autres demi-gras |
-| Gras | gras | demi-gras |
-| Citations (`quote`) | barre grise de 3 px | barre d'accent de 2 px |
-| Admonitions (`callout`) | `CalloutLook::Bar`, couleurs Material | `CalloutLook::Card` (carte, icône), couleurs d'Obsidian |
-| Frontmatter (`properties`) | `PropertiesLook::Lines` | `PropertiesLook::Grid` (titre repliable, icône du type, étiquettes teintées) |
-| Chevrons de repli (`fold_side`) | `FoldSide::Right` | `FoldSide::Left` |
+| Titres | ×1,8 / 1,6 / 1,42 / 1,27 (Obsidian), H1 gras, les autres demi-gras | ×1,8 / 1,43 / 1,15 / 1,05, H1–H2 gras |
+| Gras | demi-gras | gras |
+| Citations (`quote`) | barre d'accent de 2 px | barre grise de 3 px |
+| Admonitions (`callout`) | `CalloutLook::Card` (carte, icône), couleurs d'Obsidian | `CalloutLook::Bar`, couleurs Material |
+| Frontmatter (`properties`) | `PropertiesLook::Grid` (titre repliable, icône du type, étiquettes teintées) | `PropertiesLook::Lines` |
+| Chevrons de repli (`fold_side`) | `FoldSide::Left` | `FoldSide::Right` |
 
 ```rust
-let mut sheet = egui_md::StyleSheet::egui_md();
-sheet.callout.look = egui_md::CalloutLook::Card; // les admonitions en carte, le reste à l'identique
+let mut sheet = egui_md::StyleSheet::default();
+sheet.callout.look = egui_md::CalloutLook::Bar; // les admonitions à barre, le reste à l'identique
 editor.set_style_sheet(sheet);
 ```
 

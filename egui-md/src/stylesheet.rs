@@ -1,14 +1,14 @@
 //! Feuille de style de l'éditeur : tailles et graisses du texte, rendu des citations, des admonitions, du
 //! frontmatter et des chevrons de repli.
 //!
-//! Deux feuilles toutes faites : [`StyleSheet::egui_md`] (par défaut) et [`StyleSheet::rustidian`] (d'après
-//! l'éditeur Rustidian, proche d'Obsidian). Chaque réglage est un champ public : on part d'une feuille et on en
-//! change une partie, par exemple les admonitions en carte de Rustidian dans la feuille egui-md :
+//! Deux feuilles toutes faites : [`StyleSheet::default`] (d'après l'éditeur Rustidian, proche d'Obsidian) et
+//! [`StyleSheet::egui_md`] (l'ancien rendu d'egui-md). Chaque réglage est un champ public : on part d'une feuille et
+//! on en change une partie, par exemple les admonitions à barre dans la feuille par défaut :
 //!
 //! ```
 //! use egui_md::{CalloutLook, StyleSheet};
-//! let mut sheet = StyleSheet::egui_md();
-//! sheet.callout.look = CalloutLook::Card;
+//! let mut sheet = StyleSheet::default();
+//! sheet.callout.look = CalloutLook::Bar;
 //! # let mut editor = egui_md::MarkdownEditor::new("");
 //! editor.set_style_sheet(sheet);
 //! ```
@@ -121,13 +121,28 @@ pub struct StyleSheet {
 }
 
 impl Default for StyleSheet {
+    /// Le rendu par défaut, celui de Rustidian (proche d'Obsidian) : titres plus grands (H1 gras, les autres
+    /// demi-gras), citations à fine barre d'accent, admonitions en carte, panneau « Propriétés » à icônes, chevrons
+    /// de repli à gauche.
     fn default() -> Self {
-        Self::egui_md()
+        // tailles de Rustidian pour un texte de 18 px : 32,436 / 28,836 / 25,632 / 22,788 ; code 16 et 15,75
+        StyleSheet {
+            fonts: TextFonts::Bundled,
+            heading_scale: [1.802, 1.602, 1.424, 1.266, 1.266, 1.266],
+            heading_weight: [Weight::Bold, Weight::SemiBold, Weight::SemiBold, Weight::SemiBold, Weight::SemiBold, Weight::SemiBold],
+            bold_weight: Weight::SemiBold,
+            code_block_scale: 0.875,
+            inline_code_scale: 0.889,
+            quote: QuoteStyle { indent: 17.0, bar_width: 2.0, bar: QuoteBar::Accent },
+            callout: CalloutStyle { look: CalloutLook::Card, palette: CalloutPalette::Obsidian, fill: 0.102, radius: 7.0 },
+            properties: PropertiesLook::Grid,
+            fold_side: FoldSide::Left,
+        }
     }
 }
 
 impl StyleSheet {
-    /// Le rendu d'egui-md : titres modérés, citations grises, admonitions à barre, propriétés en lignes.
+    /// L'ancien rendu d'egui-md : titres modérés, citations grises, admonitions à barre, propriétés en lignes.
     pub fn egui_md() -> Self {
         StyleSheet {
             fonts: TextFonts::Bundled,
@@ -143,27 +158,9 @@ impl StyleSheet {
         }
     }
 
-    /// Le rendu de Rustidian (proche d'Obsidian) : titres plus grands (H1 gras, les autres demi-gras), citations à
-    /// fine barre d'accent, admonitions en carte, panneau « Propriétés » à icônes, chevrons de repli à gauche.
-    pub fn rustidian() -> Self {
-        // tailles de Rustidian pour un texte de 18 px : 32,436 / 28,836 / 25,632 / 22,788 ; code 16 et 15,75
-        StyleSheet {
-            fonts: TextFonts::Bundled,
-            heading_scale: [1.802, 1.602, 1.424, 1.266, 1.266, 1.266],
-            heading_weight: [Weight::Bold, Weight::SemiBold, Weight::SemiBold, Weight::SemiBold, Weight::SemiBold, Weight::SemiBold],
-            bold_weight: Weight::SemiBold,
-            code_block_scale: 0.875,
-            inline_code_scale: 0.889,
-            quote: QuoteStyle { indent: 17.0, bar_width: 2.0, bar: QuoteBar::Accent },
-            callout: CalloutStyle { look: CalloutLook::Card, palette: CalloutPalette::Obsidian, fill: 0.102, radius: 7.0 },
-            properties: PropertiesLook::Grid,
-            fold_side: FoldSide::Left,
-        }
-    }
-
     /// Les feuilles toutes faites, avec leur nom (pour un menu de l'hôte).
     pub fn presets() -> [(&'static str, StyleSheet); 2] {
-        [("egui-md", Self::egui_md()), ("Rustidian", Self::rustidian())]
+        [("Par défaut", Self::default()), ("egui-md (ancien)", Self::egui_md())]
     }
 
     /// Empreinte de la feuille (clé des caches de mise en page).
@@ -241,18 +238,17 @@ mod tests {
 
     #[test]
     fn presets_differ_and_have_distinct_keys() {
-        let (a, b) = (StyleSheet::egui_md(), StyleSheet::rustidian());
+        let (a, b) = (StyleSheet::default(), StyleSheet::egui_md());
         assert_ne!(a, b);
         assert_ne!(a.key(), b.key());
-        assert_eq!(StyleSheet::default(), a);
         let mut c = a.clone();
-        c.callout.look = CalloutLook::Card;
+        c.callout.look = CalloutLook::Bar;
         assert_ne!(c.key(), a.key());
     }
 
     #[test]
     fn obsidian_palette_depends_on_the_theme() {
-        let s = StyleSheet::rustidian();
+        let s = StyleSheet::default();
         assert_ne!(s.callout_color("warning", true), s.callout_color("warning", false));
         assert_eq!(s.callout_color("info", true), s.callout_color("note", true));
     }
