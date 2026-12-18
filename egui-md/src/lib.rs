@@ -182,3 +182,49 @@ pub fn hand_over_clickables(ctx: &egui::Context) {
     }
 }
 
+/// Compte des vidages de l'atlas des glyphes d'egui. Quand l'atlas est plein à plus de 80 %, egui l'efface au début
+/// d'une passe (ou le remplace à un `set_fonts`) et jette ses propres galleys ; ceux qu'un éditeur garde d'une frame à
+/// l'autre pointent alors dans l'ancien atlas (glyphes brouillés ou absents) et doivent être refaits. Le remplissage
+/// ne fait que croître entre deux vidages : une baisse en signale un.
+pub(crate) fn atlas_epoch(ctx: &egui::Context) -> u64 {
+    let fill = ctx.fonts(|f| f.font_atlas_fill_ratio());
+    let id = egui::Id::new("egui-md-atlas-epoch");
+    ctx.data_mut(|d| {
+        let (last, epoch) = d.get_temp::<(f32, u64)>(id).unwrap_or((fill, 0));
+        let epoch = if fill < last { epoch + 1 } else { epoch };
+        d.insert_temp(id, (fill, epoch));
+        epoch
+    })
+}
+
+#[cfg(test)]
+mod atlas_tests {
+    /// Un atlas rempli au-delà de 80 % est vidé à la passe suivante : le compte change, et seulement alors.
+    #[test]
+    fn a_cleared_atlas_changes_the_epoch() {
+        let ctx = egui::Context::default();
+        let run = |fill: bool| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if fill {
+                    // des glyphes nombreux et grands, jusqu'à passer le seuil
+                    let text: String = (0x4E00u32..0x4E00 + 400).filter_map(char::from_u32).chain('A'..='z').collect();
+                    for size in (20..400).step_by(7) {
+                        if ui.ctx().fonts(|f| f.font_atlas_fill_ratio()) > 0.85 {
+                            break;
+                        }
+                        let job = egui::text::LayoutJob::simple(text.clone(), egui::FontId::proportional(size as f32), egui::Color32::WHITE, f32::INFINITY);
+                        let _ = ui.ctx().fonts_mut(|f| f.layout_job(job));
+                    }
+                }
+                super::atlas_epoch(ui.ctx());
+            });
+            out.textures_delta.clear();
+        };
+        run(false);
+        let e0 = super::atlas_epoch(&ctx);
+        run(true);
+        assert_eq!(super::atlas_epoch(&ctx), e0, "le remplissage seul ne change rien");
+        run(false); // egui vide l'atlas au début de cette passe
+        assert!(super::atlas_epoch(&ctx) > e0, "le vidage est vu");
+    }
+}

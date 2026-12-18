@@ -786,6 +786,8 @@ impl MarkdownEditor {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hash::hash(&(self.opts.folded.as_ref(), self.opts.callouts_flipped.as_ref(), self.opts.fold_base, self.opts.margin_numbers, self.opts.fold_sections, self.opts.source), &mut h);
         std::hash::Hash::hash(&f.th.sheet_key, &mut h);
+        // l'atlas des glyphes vidé par egui : les galleys gardés pointent dans l'ancien, tout est remis en page
+        std::hash::Hash::hash(&crate::atlas_epoch(f.ui.ctx()), &mut h);
         let opts = std::hash::Hasher::finish(&h);
         (self.doc.version, self.doc.sel, reveal, f.width.to_bits(), f.th.base.to_bits(), f.th.dark, self.opts.heading_numbers, opts)
     }
