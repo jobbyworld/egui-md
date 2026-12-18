@@ -48,6 +48,9 @@ use egui::Rect;
 pub struct StaticHeading {
     pub level: u8,
     pub text: String,
+    /// numéro affiché devant le titre (`1.2`), vide sans numérotation : `text` ne l'a pas, il reste la cible des
+    /// liens `#Titre`
+    pub number: String,
     pub y: f32,
     /// hauteur du texte du titre (toutes ses lignes), sans l'espace qui le suit
     pub height: f32,

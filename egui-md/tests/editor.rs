@@ -462,6 +462,9 @@ fn static_render_returns_headings_and_links() {
     let st = h.state().1.clone().unwrap();
     let hs: Vec<_> = st.headings.iter().map(|x| (x.level, x.text.as_str())).collect();
     assert_eq!(hs, [(1, "Intro"), (2, "Détails"), (3, "Sous-partie"), (1, "Annexe")]);
+    // le numéro affiché, à part du texte (la table des matières du PDF le met devant)
+    let ns: Vec<_> = st.headings.iter().map(|x| x.number.as_str()).collect();
+    assert_eq!(ns, ["1", "1.1", "1.1.1", "2"]);
     assert!(st.headings.windows(2).all(|w| w[0].y < w[1].y));
     assert_eq!(st.links.len(), 1);
     assert_eq!(st.links[0].url, "https://ex.com");

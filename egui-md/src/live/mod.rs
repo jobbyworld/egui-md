@@ -1300,7 +1300,16 @@ impl MarkdownEditor {
                 // texte affiché, sans numéro ni syntaxe masquée
                 let b = lay.built(i);
                 let text: String = b.segs.iter().filter(|s| s.shown).map(|s| &lay.text[s.src.clone()]).collect();
-                out.headings.push(StaticHeading { level, text: text.trim().to_string(), y: o.y - rect.min.y, height: lay.views[i].h });
+                // le numéro : le texte ajouté à l'affichage, sans source
+                let shown: Vec<char> = b.galley.text().chars().collect();
+                let number: String = b
+                    .segs
+                    .iter()
+                    .filter(|s| !s.shown && s.src.is_empty() && !s.disp.is_empty())
+                    .map(|s| shown[s.disp.start.min(shown.len())..s.disp.end.min(shown.len())].iter().collect::<String>())
+                    .collect();
+                let number = number.trim().to_string();
+                out.headings.push(StaticHeading { level, text: text.trim().to_string(), number, y: o.y - rect.min.y, height: lay.views[i].h });
             }
             // les liens des cellules d'une table (rectangles de la table affichée)
             if let Role::WidgetTop(k) = lay.views[i].role {

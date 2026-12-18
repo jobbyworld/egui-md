@@ -348,8 +348,17 @@ impl Env {
 struct Heading {
     level: u8,
     title: String,
+    /// numéro affiché devant le titre (vide sans numérotation)
+    number: String,
     /// haut et bas, dans les coordonnées d'egui
     span: (f32, f32),
+}
+
+impl Heading {
+    /// le titre tel que la table des matières et les signets le montrent : avec son numéro
+    fn label(&self) -> String {
+        if self.number.is_empty() { self.title.clone() } else { format!("{} {}", self.number, self.title) }
+    }
 }
 
 fn text_shapes<'a>(shape: &'a epaint::Shape, out: &mut Vec<&'a epaint::TextShape>) {
@@ -653,7 +662,7 @@ pub fn build(editor: &mut MarkdownEditor, o: &Options) -> Result<Pdf, String> {
         .map(|h| {
             let top = origin + h.y;
             let bottom = top + h.height;
-            Heading { level: h.level, title: h.text.clone(), span: (top, bottom) }
+            Heading { level: h.level, title: h.text.clone(), number: h.number.clone(), span: (top, bottom) }
         })
         .collect();
     let found: Vec<(f32, f32)> = headings.iter().map(|h| h.span).collect();
@@ -685,12 +694,12 @@ pub fn build(editor: &mut MarkdownEditor, o: &Options) -> Result<Pdf, String> {
     let mut toc = None;
     let mut toc_tops = Vec::new();
     if let Some((toc_title, _)) = &o.toc {
-        let probe: Vec<(u8, String, usize)> = toc_entries.iter().map(|h| (h.level, h.title.clone(), 0)).collect();
+        let probe: Vec<(u8, String, usize)> = toc_entries.iter().map(|h| (h.level, h.label(), 0)).collect();
         let first = env.render(geo.content_w(), false, |ui| draw_toc(ui, geo.content_w(), toc_title, &probe, &mut toc_rects));
         toc_tops = page_tops(&row_spans(&first.shapes), first.height, &[], geo.content_h());
         let offset = cover_pages + toc_tops.len();
         let entries: Vec<(u8, String, usize)> =
-            toc_entries.iter().map(|h| (h.level, h.title.clone(), offset + page_of(&body_tops, h.span.0) + 1)).collect();
+            toc_entries.iter().map(|h| (h.level, h.label(), offset + page_of(&body_tops, h.span.0) + 1)).collect();
         toc = Some(env.render(geo.content_w(), false, |ui| draw_toc(ui, geo.content_w(), toc_title, &entries, &mut toc_rects)));
     }
     let offset = cover_pages + toc_tops.len();
@@ -736,7 +745,7 @@ pub fn build(editor: &mut MarkdownEditor, o: &Options) -> Result<Pdf, String> {
         };
 
         if o.bookmarks {
-            let items: Vec<OutlineItem> = headings.iter().map(|h| (h.level, h.title.clone(), dest(h.span.0))).collect();
+            let items: Vec<OutlineItem> = headings.iter().map(|h| (h.level, h.label(), dest(h.span.0))).collect();
             if !items.is_empty() {
                 writer.document_mut().set_outline(outline(&items));
             }
