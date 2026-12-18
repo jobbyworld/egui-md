@@ -136,7 +136,7 @@ pub struct MarkdownEditor {
     floating_toc: bool,
     /// taille du texte normal (titres et code en sont des multiples) ; `None` : celle de l'`ui` de l'hôte
     text_size: Option<f32>,
-    /// feuille de style (tailles, graisses, citations)
+    /// feuille de style (tailles, graisses, citations, admonitions, propriétés, chevrons)
     sheet: Rc<crate::StyleSheet>,
     toc: FloatingToc,
     toc_items: Vec<TocItem>,
@@ -585,12 +585,21 @@ impl MarkdownEditor {
 
     /// Largeur de la marge de gauche (numéros de titres).
     fn gutter(&self) -> f32 {
-        if self.opts.source || !self.opts.heading_numbers { 0.0 } else { NUMBERS_W }
+        if self.opts.source {
+            return 0.0;
+        }
+        let numbers = if self.opts.heading_numbers { NUMBERS_W } else { 0.0 };
+        numbers + if self.folds_left() { CHEVRON_W } else { 0.0 }
+    }
+
+    /// Chevrons de repli des titres dans la marge de gauche ([`crate::FoldSide::Left`]).
+    fn folds_left(&self) -> bool {
+        self.opts.fold_sections && self.sheet.fold_side == crate::FoldSide::Left
     }
 
     /// Largeur de la marge de droite (chevrons de repli des titres : à gauche, ils croiseraient le sommaire flottant).
     fn right_gutter(&self) -> f32 {
-        if self.opts.source || !self.opts.fold_sections { 0.0 } else { CHEVRON_W }
+        if self.opts.source || !self.opts.fold_sections || self.folds_left() { 0.0 } else { CHEVRON_W }
     }
 
     /// Types, éditeurs et format des propriétés du frontmatter (voir [`PropertyHost`]).
@@ -1473,9 +1482,28 @@ impl MarkdownEditor {
         let width = rect.width();
         let mut dirty = false;
         let mut framed: Option<usize> = None;
+        let mut carded: Option<usize> = None;
         for i in lines {
             let l = &lay.st.lines[i];
             let v = &lay.views[i];
+            // admonition en carte : une seule carte arrondie pour toute l'admonition (blocs inclus), dessinée avant sa
+            // première ligne visible, sous les cadres des blocs de code qu'elle contient
+            if let Some((k, _, _)) = lay.card_line(i)
+                && carded != Some(k)
+            {
+                carded = Some(k);
+                let w = &lay.st.widgets[k];
+                if let WidgetKind::Callout { ty, .. } = &w.kind {
+                    let bottom = w.lines.clone().filter(|&j| lay.views[j].h > 0.0).map(|j| lay.views[j].y + lay.views[j].h - lay.views[j].extra).fold(f32::MIN, f32::max);
+                    if bottom > f32::MIN {
+                        let depth = lay.st.lines[w.lines.start].cls.quote.saturating_sub(1);
+                        let x0 = rect.min.x + depth as f32 * lay.quote_indent();
+                        let r = Rect::from_min_max(pos2(x0, origin.y + lay.views[w.lines.start].y), pos2(rect.max.x, origin.y + bottom));
+                        let c = th.sheet.callout_color(ty, th.dark);
+                        painter.rect_filled(r, th.sheet.callout.radius, c.gamma_multiply(th.sheet.callout.fill));
+                    }
+                }
+            }
             // bloc de code : un seul cadre arrondi pour tout le bloc, dessiné avant sa première ligne visible
             if let LineKind::Code { block, .. } = l.kind
                 && framed != Some(block)
@@ -1647,9 +1675,21 @@ impl MarkdownEditor {
                 let w = &lay.st.widgets[k];
                 match &w.kind {
                     WidgetKind::Callout { ty, .. } => {
-                        let (c, _) = crate::style::callout_style(ty);
-                        painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(0.12));
-                        painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
+                        let c = th.sheet.callout_color(ty, th.dark);
+                        match lay.card_line(i) {
+                            // carte (déjà peinte) : l'icône du type devant le titre
+                            Some((_, true, _)) => {
+                                // le bord gauche de l'icône sur celui du texte de l'admonition
+                                let size = th.base * 1.05;
+                                let at = pos2(o.x - lay.card_icon_w() + size * 0.5, o.y + row0);
+                                crate::style::paint_callout_icon(&painter, at, size, ty, c);
+                            }
+                            Some(_) => {}
+                            None => {
+                                painter.rect_filled(Rect::from_min_size(pos2(rect.min.x, top), vec2(width, line_h)), 0.0, c.gamma_multiply(th.sheet.callout.fill));
+                                painter.line_segment([pos2(rect.min.x + 4.0, top), pos2(rect.min.x + 4.0, top + line_h)], Stroke::new(3.0, c));
+                            }
+                        }
                         callout = Some(c);
                         // admonition repliable : un chevron à droite du titre la (dé)plie ; dans le rendu statique (PDF),
                         // seulement au survol du titre
@@ -1686,17 +1726,21 @@ impl MarkdownEditor {
             // marge : numéro de section et chevron de repli des titres
             if let (false, LineKind::Heading(level), Some(no)) = (self.opts.source, &l.kind, &l.heading_no) {
                 let cy = o.y + row0;
+                // bord gauche du numéro dans la marge (le chevron de gauche se place devant)
+                let mut margin_x = rect.min.x - 4.0;
                 if self.opts.margin_numbers && !self.exporting {
                     let font = th.text_font((th.heading_size(*level as usize) * 0.62).max(th.base * 0.8), crate::Weight::Regular, false).0;
-                    painter.text(pos2(rect.min.x - 8.0, cy), Align2::RIGHT_CENTER, no, font, Color32::from_gray(140));
+                    let r = painter.text(pos2(rect.min.x - 8.0, cy), Align2::RIGHT_CENTER, no, font, Color32::from_gray(140));
+                    margin_x = r.min.x - 4.0;
                 }
                 if self.opts.fold_sections && !self.exporting
                     && let Some(gi) = lay.heading_index(i)
                 {
-                    let hit = Rect::from_center_size(pos2(rect.max.x + CHEVRON_W / 2.0, cy), vec2(18.0, 18.0));
+                    let cx = if self.folds_left() { margin_x - 9.0 } else { rect.max.x + CHEVRON_W / 2.0 };
+                    let hit = Rect::from_center_size(pos2(cx, cy), vec2(18.0, 18.0));
                     let r = ui.interact(hit, egui::Id::new(("live_fold", self.id_salt, gi)), Sense::click());
                     let folded = self.folded.contains(&gi);
-                    // à droite du titre : visible au survol de sa ligne, ou replié
+                    // visible au survol de la ligne du titre, ou replié
                     let line = Rect::from_min_max(pos2(full.min.x, top), pos2(full.max.x, top + v.h));
                     let near = ui.rect_contains_pointer(line) || r.hovered();
                     if folded || near {

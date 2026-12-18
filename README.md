@@ -34,10 +34,10 @@ Exemple complet : `cargo run -p egui-md --example demo [fichier.md]` (panneau de
 | | |
 |---|---|
 | Texte | gras, italique, barré, `code`, `==surligné==`, liens, liens wiki `[[cible#section\|alias]]` : syntaxe visible seulement sous le caret |
-| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`, chevron à droite du titre), sommaire flottant (`set_floating_toc`, jusqu'au niveau 3), taille du texte (`set_text_size`, 15 par défaut ; titres et code en sont des multiples) ; table des matières `[TOC]` dans le texte, avec ses options `niveaux=N` (N niveaux) et `local` (les sous-titres de la section du bloc, pour un sommaire de chapitre) : `[TOC local niveaux=2]` |
+| Titres | numéros de section dans la marge (`set_heading_numbers`), sections repliables (`set_fold_sections`, chevron à droite du titre ou dans la marge de gauche selon la feuille de style), sommaire flottant (`set_floating_toc`, jusqu'au niveau 3), taille du texte (`set_text_size`, 15 par défaut ; titres et code en sont des multiples) ; table des matières `[TOC]` dans le texte, avec ses options `niveaux=N` (N niveaux) et `local` (les sous-titres de la section du bloc, pour un sommaire de chapitre) : `[TOC local niveaux=2]` |
 | Listes | puces, numéros recalculés (règle CommonMark, la source n'est pas réécrite), cases à cocher cliquables ; Entrée continue la liste, Tab / Maj+Tab indentent |
 | Code | coloration (syntect ; Gherkin, anglais et français, et PowerShell intégrés), cadre, langage et bouton Copier, fences visibles seulement dans le bloc |
-| Callouts | `> [!type]± titre` teintés, titre par défaut ; `-` repliée et `+` ouverte par défaut, un chevron à droite du titre les (dé)plie ; blocs de code dedans (`> ```lang`), colorés et encadrés |
+| Callouts | `> [!type]± titre` teintés, titre par défaut ; `-` repliée et `+` ouverte par défaut, un chevron à droite du titre les (dé)plie ; blocs de code dedans (`> ```lang`), colorés et encadrés ; deux rendus (feuille de style) : barre de couleur ou carte arrondie avec icône |
 | Tables | grille ; clic dans une cellule pour l'éditer, Tab / Entrée, clic droit : lignes, colonnes, alignement |
 | Images, Mermaid | `![alt\|400](src)` seule sur sa ligne, ```` ```mermaid ```` (rendu en arrière-plan) ; caret dedans : source + aperçu dessous ; `click A href "#Titre"` / `click A "[[Note#Titre]]"` : un clic sur le nœud rend `link_clicked` / `wikilink_clicked` ; de même les `<a href>` d’une image SVG du disque |
 | Inclusions | `![[note#section]]` (titres décalés et numérotés à la suite), images, formats de l'hôte (`EmbedHost`) |
@@ -57,10 +57,13 @@ qu'on peut changer seul :
 | Titres | ×1,8 / 1,43 / 1,15 / 1,05, H1–H2 gras | ×1,8 / 1,6 / 1,42 / 1,27 (Obsidian), H1 gras, les autres demi-gras |
 | Gras | gras | demi-gras |
 | Citations (`quote`) | barre grise de 3 px | barre d'accent de 2 px |
+| Admonitions (`callout`) | `CalloutLook::Bar`, couleurs Material | `CalloutLook::Card` (carte, icône), couleurs d'Obsidian |
+| Frontmatter (`properties`) | `PropertiesLook::Lines` | `PropertiesLook::Grid` (titre repliable, icône du type, étiquettes teintées) |
+| Chevrons de repli (`fold_side`) | `FoldSide::Right` | `FoldSide::Left` |
 
 ```rust
 let mut sheet = egui_md::StyleSheet::egui_md();
-sheet.heading_scale = egui_md::StyleSheet::rustidian().heading_scale; // les titres de Rustidian, le reste à l'identique
+sheet.callout.look = egui_md::CalloutLook::Card; // les admonitions en carte, le reste à l'identique
 editor.set_style_sheet(sheet);
 ```
 

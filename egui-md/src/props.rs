@@ -66,6 +66,8 @@ pub struct PropCtx<'a> {
     /// largeur conseillée pour l'éditeur
     pub width: f32,
     pub suggestions: &'a [String],
+    /// rendu du panneau demandé par la feuille de style
+    pub look: crate::PropertiesLook,
 }
 
 pub trait PropertyHost {
@@ -418,14 +420,25 @@ fn chips(ui: &mut Ui, cx: &PropCtx<'_>, items: &mut Vec<String>) -> bool {
                 // pastille discrète (police à chasse fixe, coins peu arrondis) ; le × ne paraît qu'au survol
                 let cid = cx.id.with(("chip", i));
                 let hovered = !ro && hovered_last_frame(ui, cid);
-                let r = egui::Frame::new()
-                    .fill(th.block_bg)
-                    .stroke(egui::Stroke::new(1.0, th.border))
-                    .corner_radius(4.0)
-                    .inner_margin(Margin::symmetric(6, 1))
+                let grid = cx.look == crate::PropertiesLook::Grid;
+                // grille (Rustidian) : étiquettes teintées de l'accent, autres éléments en texte simple
+                let frame = if grid {
+                    egui::Frame::new()
+                        .fill(if tags { th.link.gamma_multiply(0.09) } else { Color32::TRANSPARENT })
+                        .corner_radius(6.0)
+                        .inner_margin(if tags { Margin::symmetric(8, 2) } else { Margin::symmetric(2, 2) })
+                } else {
+                    egui::Frame::new().fill(th.block_bg).stroke(egui::Stroke::new(1.0, th.border)).corner_radius(4.0).inner_margin(Margin::symmetric(6, 1))
+                };
+                let r = frame
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
-                        ui.label(RichText::new(if tags { format!("#{it}") } else { it.clone() }).monospace().size(th.base * 0.85).color(th.text));
+                        let text = if grid {
+                            RichText::new(it.clone()).size(th.base).color(if tags { th.link } else { th.text })
+                        } else {
+                            RichText::new(if tags { format!("#{it}") } else { it.clone() }).monospace().size(th.base * 0.85).color(th.text)
+                        };
+                        ui.label(text);
                         if !ro
                             && ui
                                 .add_visible(hovered, egui::Button::new(RichText::new("×").small()).frame(false))
@@ -551,18 +564,25 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
     let has_raw = p.raw.is_some();
     // à la Claude : pas de boîte, des lignes « nom | valeur » et un trait fin dessous. Ouvert, le chevron de repli est
     // à droite sur ce trait (au survol) ; replié, il reste une ligne « Propriétés (n) » et son chevron à droite.
+    let grid = th.sheet.properties == crate::PropertiesLook::Grid;
     let panel_id = base.with("panel");
     let panel_hovered = hovered_last_frame(ui, panel_id);
     let shown = egui::Frame::new()
         .inner_margin(Margin { left: 0, right: 0, top: 2, bottom: 10 })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            if !open || has_raw {
+            if grid {
+                ui.add_space(4.0);
+            }
+            if !open || has_raw || grid {
             ui.horizontal(|ui| {
-                let lresp = ui.add(
-                    egui::Label::new(RichText::new(format!("Propriétés ({})", parsed.entries.len())).color(th.weak))
-                        .sense(egui::Sense::click()),
-                );
+                // grille : un titre « Propriétés » toujours là, qui replie le panneau
+                let title = if grid {
+                    RichText::new("Propriétés").size(th.base).color(th.text)
+                } else {
+                    RichText::new(format!("Propriétés ({})", parsed.entries.len())).color(th.weak)
+                };
+                let lresp = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
                 // le chevron à droite (la marge de gauche est celle du sommaire flottant)
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (cr, cresp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
@@ -601,16 +621,29 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                         .color(Color32::from_rgb(230, 90, 90)),
                 );
             }
-            let key_w = 130.0;
+            let key_w = if grid { 136.0 } else { 130.0 };
+            let icon_w = if grid { 22.0 } else { 0.0 };
             let del_w = 28.0;
             let gap = ui.spacing().item_spacing.x;
-            // lignes pleine largeur : clé | valeur (le reste) | corbeille
+            if grid {
+                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+            }
+            // lignes pleine largeur : [icône du type] clé | valeur (le reste) | corbeille
             let full = ui.available_width();
-            let val_w = (full - key_w - del_w - 2.0 * gap).max(140.0);
+            let val_w = (full - icon_w - key_w - del_w - 2.0 * gap - if grid { gap } else { 0.0 }).max(140.0);
             for (i, e) in parsed.entries.iter().enumerate() {
                 let pid = base.with(i);
                 let row_hovered = hovered_last_frame(ui, pid.with("row"));
                 let row = ui.horizontal_top(|ui| {
+                    // grille : l'icône du type de la propriété
+                    if grid {
+                        let ty = host.type_of(&e.key, &e.value);
+                        let h = ui.fonts_mut(|f| f.row_height(&th.text_font(th.base, crate::Weight::Regular, false).0));
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(icon_w, h), egui::Sense::hover());
+                        paint_type_icon(ui.painter(), r.center(), (th.base * 0.95).min(h), &ty, th.weak);
+                        resp.on_hover_text(type_name(&ty));
+                    }
                     // nom (renommage validé à la perte du focus)
                     ui.allocate_ui(egui::vec2(key_w, 0.0), |ui| {
                         ui.set_width(key_w);
@@ -627,7 +660,7 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                                 .desired_width(key_w)
                                 .interactive(!ro)
                                 .frame(egui::Frame::NONE)
-                                .font(th.text_font(th.base * 0.87, crate::Weight::Regular, false).0)
+                                .font(th.text_font(if grid { th.base } else { th.base * 0.87 }, crate::Weight::Regular, false).0)
                                 .text_color(color),
                         );
                         crate::a11y::label(ui.ctx(), kid, "Nom de la propriété");
@@ -674,6 +707,7 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                             read_only: ro,
                             width: val_w,
                             suggestions: &sugg,
+                            look: th.sheet.properties,
                         };
                         let mut v = coerce(&e.value, &ty);
                         let changed = match host.editor(ui, &pc, &mut v) {
@@ -705,9 +739,12 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
         });
     remember_rect(ui, panel_id, shown.response.rect);
     let r = shown.response.rect;
-    ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, th.border));
-    // ouvert : le chevron de repli à droite, sur le trait du bas (au survol du panneau)
-    if open && !has_raw {
+    if !grid {
+        ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, th.border));
+    }
+    // ouvert : le chevron de repli à droite, sur le trait du bas (au survol du panneau) ; la grille se replie par
+    // son titre
+    if open && !has_raw && !grid {
         let hit = egui::Rect::from_center_size(egui::pos2(r.right() - 9.0, r.bottom() - 0.5), egui::vec2(18.0, 18.0));
         let cr = ui.interact(hit, base.with("fold"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         crate::a11y::label(ui.ctx(), cr.id, "Replier les propriétés");
@@ -735,6 +772,79 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
         Err(e) => {
             *p.error = Some(e.to_string());
             None
+        }
+    }
+}
+
+/// Nom d'un type de propriété (bulle de l'icône).
+fn type_name(ty: &PropType) -> String {
+    match ty {
+        PropType::Text => "Texte".into(),
+        PropType::Number => "Nombre".into(),
+        PropType::Checkbox => "Case à cocher".into(),
+        PropType::Date => "Date".into(),
+        PropType::DateTime => "Date et heure".into(),
+        PropType::Tags => "Étiquettes".into(),
+        PropType::List => "Liste".into(),
+        PropType::Select(_) => "Choix".into(),
+        PropType::Custom(name) => name.clone(),
+    }
+}
+
+/// Icône vectorielle d'un type de propriété, centrée en `c` dans un carré de côté `size`.
+fn paint_type_icon(p: &egui::Painter, c: egui::Pos2, size: f32, ty: &PropType, color: Color32) {
+    use egui::{Shape, Stroke, pos2, vec2};
+    let r = size * 0.5;
+    let st = Stroke::new(1.3, color);
+    let at = |x: f32, y: f32| pos2(c.x + x * r, c.y + y * r);
+    let line = |pts: &[(f32, f32)]| {
+        p.add(Shape::line(pts.iter().map(|&(x, y)| at(x, y)).collect(), st));
+    };
+    match ty {
+        // lignes de texte
+        PropType::Text | PropType::Custom(_) => {
+            line(&[(-0.65, -0.5), (0.65, -0.5)]);
+            line(&[(-0.65, 0.0), (0.65, 0.0)]);
+            line(&[(-0.65, 0.5), (0.2, 0.5)]);
+        }
+        // dièse
+        PropType::Number => {
+            line(&[(-0.2, -0.7), (-0.35, 0.7)]);
+            line(&[(0.35, -0.7), (0.2, 0.7)]);
+            line(&[(-0.65, -0.25), (0.7, -0.25)]);
+            line(&[(-0.7, 0.25), (0.65, 0.25)]);
+        }
+        // case cochée
+        PropType::Checkbox => {
+            p.rect_stroke(egui::Rect::from_center_size(c, vec2(1.4 * r, 1.4 * r)), 3.0, st, egui::StrokeKind::Middle);
+            line(&[(-0.35, 0.0), (-0.1, 0.3), (0.38, -0.3)]);
+        }
+        // calendrier (avec une aiguille pour date et heure)
+        PropType::Date | PropType::DateTime => {
+            p.rect_stroke(egui::Rect::from_center_size(at(0.0, 0.1), vec2(1.4 * r, 1.3 * r)), 2.0, st, egui::StrokeKind::Middle);
+            line(&[(-0.7, -0.2), (0.7, -0.2)]);
+            line(&[(-0.35, -0.8), (-0.35, -0.45)]);
+            line(&[(0.35, -0.8), (0.35, -0.45)]);
+            if *ty == PropType::DateTime {
+                line(&[(0.0, 0.15), (0.0, 0.4), (0.25, 0.4)]);
+            }
+        }
+        // étiquette
+        PropType::Tags => {
+            line(&[(-0.7, -0.7), (0.05, -0.7), (0.75, 0.0), (0.05, 0.7), (-0.7, -0.05), (-0.7, -0.7)]);
+            p.circle_filled(at(-0.3, -0.3), 1.4, color);
+        }
+        // liste à puces
+        PropType::List => {
+            for y in [-0.55, 0.0, 0.55] {
+                p.circle_filled(at(-0.6, y), 1.3, color);
+                line(&[(-0.25, y), (0.7, y)]);
+            }
+        }
+        // liste déroulante
+        PropType::Select(_) => {
+            p.circle_stroke(c, 0.75 * r, st);
+            line(&[(-0.3, -0.1), (0.0, 0.2), (0.3, -0.1)]);
         }
     }
 }
