@@ -139,7 +139,7 @@ pub fn show(ui: &mut Ui, th: &Theme, src: &str, te: &mut TableEdit, base: Id) ->
             let inner = rect.shrink2(pad);
             let resp = if active {
                 // cellule active : champ de saisie (syntaxe visible)
-                let font = egui::FontId::proportional(th.base);
+                let font = th.text_font(th.base, crate::Weight::Regular, false).0;
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
                 let resp = child.add(TextEdit::singleline(&mut s).id(id).font(font).frame(egui::Frame::NONE).desired_width(inner.width()).margin(vec2(0.0, 0.0)).event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
                 crate::a11y::label(ui.ctx(), resp.id, &format!("Cellule ligne {} colonne {}", r + 1, c + 1));

@@ -1161,6 +1161,24 @@ fn fast_harness(md: &str) -> Harness<'static, MarkdownEditor> {
     h
 }
 
+/// Un document qui montre ce que règle la feuille de style : titres, gras, italique, citation, admonition qui
+/// contient un bloc de code, frontmatter.
+const SHEET_SAMPLE: &str = "---\ntitle: Démo\ntags: [rust, egui]\nbrouillon: true\n---\n# Titre principal\n\nDu **gras**, de l'*italique*, du ***gras italique*** et du `code`.\n\n## Section\n\n> Une citation\n> sur deux lignes\n\n> [!warning] Attention\n> Un bloc de code dans l'admonition :\n> ```rust\n> fn main() {}\n> ```\n\n> [!tip]- Repliée\n> caché\n\nFin.\n";
+
+fn sheet_harness(sheet: egui_md::StyleSheet) -> Harness<'static, MarkdownEditor> {
+    let mut ed = MarkdownEditor::new(SHEET_SAMPLE);
+    ed.set_style_sheet(sheet);
+    ed.set_fold_sections(true);
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 720.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            ed.show(ui);
+        },
+        ed,
+    );
+    h.run();
+    h
+}
+
 /// `n` clics rapprochés au même endroit (sans laisser passer le délai du double clic).
 fn multi_click(h: &mut Harness<'_, MarkdownEditor>, pos: Pos2, n: usize) {
     h.event(Event::PointerMoved(pos));
@@ -1231,4 +1249,16 @@ fn dragging_after_a_triple_click_extends_by_whole_lines() {
     let s = selected(&h);
     assert!(s.starts_with("un deux trois\nquatre cinq\n"), "{s:?}");
     assert!(s.ends_with('\n'), "{s:?}");
+}
+
+#[test]
+fn snapshot_sheet_egui_md() {
+    let mut h = sheet_harness(egui_md::StyleSheet::egui_md());
+    h.snapshot("sheet_egui_md");
+}
+
+#[test]
+fn snapshot_sheet_rustidian() {
+    let mut h = sheet_harness(egui_md::StyleSheet::rustidian());
+    h.snapshot("sheet_rustidian");
 }

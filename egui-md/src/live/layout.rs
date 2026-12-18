@@ -23,6 +23,7 @@ pub const TASK_FIELD_PREFIX: char = '\u{2}';
 use super::widgets;
 use crate::code::Highlighter;
 
+use crate::stylesheet::Weight;
 use crate::theme::Theme;
 
 /// Segment : plage source (octets absolus) ↔ plage du galley (caractères). Masqué : `disp` vide.
@@ -106,7 +107,6 @@ const MISSING: u16 = 1 << 10;
 /// métadonnée de tâche (pastille) ; sa variante (couleur) dans les bits 12 à 14
 const TMETA: u16 = 1 << 11;
 const TMETA_SHIFT: u16 = 12;
-pub const QUOTE_W: f32 = 18.0;
 /// retrait du texte d'un bloc de code dans son cadre
 pub const CODE_PAD_X: f32 = 14.0;
 /// hauteur d'une fence masquée : la marge haute et basse du cadre d'un bloc de code
@@ -238,6 +238,7 @@ impl Layout {
         h.write(self.text[self.st.widgets[k].range.clone()].as_bytes());
         h.write_u64(self.width.to_bits() as u64);
         h.write_u64(self.th.dark as u64);
+        h.write_u64(self.th.sheet_key);
         h.finish()
     }
 
@@ -310,13 +311,13 @@ impl Layout {
         let th = &self.th;
         let revealed = self.revealed(i);
         let l = &self.st.lines[i];
-        let mut x = l.cls.quote as f32 * QUOTE_W;
+        let mut x = l.cls.quote as f32 * self.quote_indent();
         if let Some(li) = &l.cls.list {
             x += li.indent as f32 * th.base * 0.45 + LIST_W;
         }
         if l.is_code() {
             // dans une citation (admonition), le bloc est décalé comme son texte
-            x = l.cls.quote as f32 * QUOTE_W + CODE_PAD_X;
+            x = l.cls.quote as f32 * self.quote_indent() + CODE_PAD_X;
         }
         let mut pad_top = match l.kind {
             LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
@@ -379,6 +380,11 @@ impl Layout {
         self
     }
 
+    /// Retrait du texte par niveau de citation (feuille de style).
+    pub fn quote_indent(&self) -> f32 {
+        self.th.sheet.quote.indent
+    }
+
     fn touches(&self, a: usize, b: usize) -> bool {
         if self.opts.source {
             return true;
@@ -407,7 +413,7 @@ impl Layout {
             LineKind::Code { fence, .. } => 4 + fence as u64,
             LineKind::Front => 6,
         };
-        for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, self.opts.heading_numbers as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64] {
+        for x in [kind, l.num.map_or(0, |n| n + 1), v.revealed as u64, self.opts.heading_numbers as u64, v.x.to_bits() as u64, self.width.to_bits() as u64, self.th.base.to_bits() as u64, self.th.sheet_key, v.pad_top.to_bits() as u64, self.pad_bottom(i).to_bits() as u64] {
             h.write_u64(x);
         }
         h.finish()
@@ -706,10 +712,26 @@ impl Layout {
             matches!(status_kind(c), StatusKind::Done | StatusKind::Cancelled)
         });
         let fence = matches!(l.kind, LineKind::Code { fence: true, .. });
+        let heading_weight = match l.kind {
+            LineKind::Heading(h) if !self.opts.source => Some(th.sheet.heading_weight(h as usize)),
+            _ => None,
+        };
         let fmt = |f: u16| {
             let (f8, link) = (f as u8, f & (LINK | WIKI) as u16 != 0);
             let code = mono || f8 & CODE != 0;
-            let font = if code { FontId::monospace(if mono { size } else { size * 0.92 }) } else { FontId::proportional(size) };
+            // graisse : celle du titre, ou celle du gras ; la plus forte des deux
+            let bold = f8 & BOLD != 0;
+            let weight = match (heading_weight, bold) {
+                (Some(w), true) => w.max(th.sheet.bold_weight),
+                (Some(w), false) => w,
+                (None, true) => th.sheet.bold_weight,
+                (None, false) => Weight::Regular,
+            };
+            let (font, skew) = if code {
+                (FontId::monospace(if mono { size } else { size * th.sheet.inline_code_scale }), f8 & ITAL != 0)
+            } else {
+                th.text_font(size, weight, f8 & ITAL != 0)
+            };
             let mention = f8 & MENTION != 0 && f & DIM == 0;
             let c = if f & DIM != 0 || fence || task_done || f & MISSING != 0 {
                 th.weak
@@ -717,7 +739,8 @@ impl Layout {
                 th.accent
             } else if link {
                 th.link
-            } else if f8 & BOLD != 0 {
+            } else if bold && !th.real_bold() {
+                // sans police grasse, le gras se voit à sa couleur
                 th.strong
             } else {
                 color
@@ -725,7 +748,7 @@ impl Layout {
             if f & TMETA != 0 {
                 let (fg, bg) = task_meta_colors((f >> TMETA_SHIFT) & 7, th);
                 return TextFormat {
-                    font_id: FontId::proportional(size * 0.88),
+                    font_id: th.text_font(size * 0.88, Weight::Regular, false).0,
                     color: if task_done { th.weak } else { fg },
                     background: if task_done { Color32::TRANSPARENT } else { bg },
                     valign: egui::Align::Center,
@@ -735,7 +758,7 @@ impl Layout {
             TextFormat {
                 font_id: font,
                 color: c,
-                italics: f8 & ITAL != 0,
+                italics: skew,
                 background: if f8 & CODE != 0 && !mono {
                     th.code_bg
                 } else if f8 & MARK != 0 {

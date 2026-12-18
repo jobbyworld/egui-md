@@ -214,6 +214,8 @@ pub struct Options {
     pub text_size: Option<f32>,
     /// polices du système pour les caractères que les polices d'egui n'ont pas (émojis, idéogrammes…)
     pub system_fonts: bool,
+    /// polices du texte (normal, italique, demi-gras, gras) ; `None` : Inter avec la feature `fonts`
+    pub text_faces: Option<egui_md::fonts::Faces>,
 }
 
 impl Default for Options {
@@ -232,6 +234,7 @@ impl Default for Options {
             stem: None,
             text_size: None,
             system_fonts: true,
+            text_faces: None,
         }
     }
 }
@@ -266,6 +269,9 @@ impl Env {
             o.system_fonts.then(|| Arc::new(egui_system_font_provider::SystemFontProvider::new()) as _);
         if let Some(p) = &provider {
             ctx.add_font_provider(p.clone());
+        }
+        if let Some(faces) = &o.text_faces {
+            egui_md::fonts::set(&ctx, faces);
         }
         ctx.set_pixels_per_point(DENSITY);
         let which = if o.theme.dark { egui::Theme::Dark } else { egui::Theme::Light };
@@ -702,6 +708,7 @@ pub fn build(editor: &mut MarkdownEditor, o: &Options) -> Result<Pdf, String> {
 
     let mut skipped = HashMap::new();
     let provider = env.provider.clone();
+    let defs = env.ctx.fonts(|f| f.definitions().clone());
     let bytes = w::guard::<_, w::WriteError>(|| {
         let metadata = w::Metadata {
             creator: "egui-md".into(),
@@ -711,7 +718,7 @@ pub fn build(editor: &mut MarkdownEditor, o: &Options) -> Result<Pdf, String> {
             ..Default::default()
         };
         let mut writer = w::Writer::new(k::SerializeSettings::default(), metadata);
-        let mut fonts = Fonts::new(provider.clone());
+        let mut fonts = Fonts::new(defs.clone(), provider.clone());
 
         let dest = |y: f32| {
             let page = page_of(&body_tops, y);

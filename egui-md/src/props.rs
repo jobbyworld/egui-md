@@ -627,7 +627,7 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                                 .desired_width(key_w)
                                 .interactive(!ro)
                                 .frame(egui::Frame::NONE)
-                                .font(egui::FontId::proportional(th.base * 0.87))
+                                .font(th.text_font(th.base * 0.87, crate::Weight::Regular, false).0)
                                 .text_color(color),
                         );
                         crate::a11y::label(ui.ctx(), kid, "Nom de la propriété");

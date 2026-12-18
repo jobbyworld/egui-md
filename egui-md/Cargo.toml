@@ -5,13 +5,15 @@ edition = "2024"
 license = "MIT"
 
 [features]
-default = ["syntect", "mermaid", "emoji", "svg-text"]
+default = ["syntect", "mermaid", "emoji", "svg-text", "fonts"]
 ## coloration syntaxique des blocs de code (sans : code monochrome, Gherkin conservé)
 syntect = ["dep:syntect"]
 ## rendu des diagrammes Mermaid en SVG (pur Rust)
 mermaid = ["dep:mermaid-svg"]
 ## rendu du texte des SVG (images et Mermaid), avec la police embarquée d'egui — indispensable en WASM
 svg-text = ["dep:resvg", "dep:egui_extras"]
+## polices embarquées (Inter : normal, italique, demi-gras, gras ; ~2,4 Mo) pour un vrai gras et un vrai italique
+fonts = []
 ## complétion `:nom` d'emojis
 emoji = ["dep:emojis"]
 
