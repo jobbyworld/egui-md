@@ -37,7 +37,7 @@ pub use live::model;
 pub use md_core;
 pub use md_core::NumberingState;
 pub use props::{PropCtx, PropType, PropertyHost, TypeMap};
-pub use stylesheet::{FoldSide, QuoteBar, QuoteStyle, StyleSheet, TextFonts, Weight};
+pub use stylesheet::{CalloutLook, CalloutPalette, CalloutStyle, FoldSide, QuoteBar, QuoteStyle, StyleSheet, TextFonts, Weight};
 use std::collections::HashMap;
 use std::sync::Arc;
 

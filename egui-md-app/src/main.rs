@@ -65,6 +65,8 @@ struct App {
     folds: bool,
     /// feuille de style : « egui-md » ou « rustidian »
     sheet: String,
+    /// rendu des admonitions imposé (sinon celui de la feuille)
+    callouts: Option<egui_md::CalloutLook>,
     /// police du texte : « Inter » (intégrée) ou une famille du système
     text_font: String,
     /// familles du système proposées (avec un vrai gras et un vrai italique)
@@ -117,6 +119,11 @@ impl App {
             floating_toc: flag("floating_toc", true),
             folds: flag("folds", true),
             sheet: get("sheet").filter(|s| s == "rustidian").unwrap_or_else(|| "egui-md".into()),
+            callouts: match get("callouts").as_deref() {
+                Some("bar") => Some(egui_md::CalloutLook::Bar),
+                Some("card") => Some(egui_md::CalloutLook::Card),
+                _ => None,
+            },
             text_font: get("text_font").unwrap_or_else(|| INTER.into()),
             #[cfg(target_os = "linux")]
             system_fonts: system_fonts::available(),
@@ -530,11 +537,15 @@ impl App {
         faces.map(|_| ())
     }
 
-    /// La feuille de style choisie ; avec la police d'egui, le texte garde celle de l'interface.
+    /// La feuille de style choisie, avec le rendu des admonitions imposé s'il y en a un ; avec la police d'egui, le
+    /// texte garde celle de l'interface.
     fn style_sheet(&self) -> egui_md::StyleSheet {
         let mut sheet = if self.sheet == "rustidian" { egui_md::StyleSheet::rustidian() } else { egui_md::StyleSheet::egui_md() };
         if self.text_font == EGUI_FONT {
             sheet.fonts = egui_md::TextFonts::Host;
+        }
+        if let Some(look) = self.callouts {
+            sheet.callout.look = look;
         }
         sheet
     }
@@ -700,6 +711,15 @@ impl App {
                     }
                 }
             });
+            ui.menu_button("Admonitions", |ui| {
+                for (look, label) in [(None, "Selon la feuille de style"), (Some(egui_md::CalloutLook::Bar), "Barre de couleur"), (Some(egui_md::CalloutLook::Card), "Carte avec icône")] {
+                    if ui.add(Button::selectable(self.callouts == look, label).frame_when_inactive(false)).clicked() {
+                        self.callouts = look;
+                        self.apply_view();
+                        ui.close();
+                    }
+                }
+            });
             ui.separator();
             let mut changed = false;
             changed |= ui.checkbox(&mut self.source, "Source Markdown").changed();
@@ -768,6 +788,15 @@ impl App {
         storage.set_string("folds", self.folds.to_string());
         storage.set_string("sheet", self.sheet.clone());
         storage.set_string("text_font", self.text_font.clone());
+        storage.set_string(
+            "callouts",
+            match self.callouts {
+                Some(egui_md::CalloutLook::Bar) => "bar",
+                Some(egui_md::CalloutLook::Card) => "card",
+                None => "sheet",
+            }
+            .into(),
+        );
         storage.set_string("export", self.export.encode());
         storage.set_string("recent", self.recent.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
     }
