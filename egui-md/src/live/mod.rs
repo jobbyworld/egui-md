@@ -132,7 +132,7 @@ pub struct MarkdownEditor {
     floating_toc: bool,
     /// taille du texte normal (titres et code en sont des multiples) ; `None` : celle de l'`ui` de l'hôte
     text_size: Option<f32>,
-    /// feuille de style (tailles, graisses, citations, admonitions, chevrons)
+    /// feuille de style (tailles, graisses, citations, admonitions, propriétés, chevrons)
     sheet: Rc<crate::StyleSheet>,
     toc: FloatingToc,
     toc_items: Vec<TocItem>,

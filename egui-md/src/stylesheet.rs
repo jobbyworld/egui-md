@@ -1,5 +1,5 @@
-//! Feuille de style de l'éditeur : tailles et graisses du texte, rendu des citations, des admonitions
-//! et des chevrons de repli.
+//! Feuille de style de l'éditeur : tailles et graisses du texte, rendu des citations, des admonitions, du
+//! frontmatter et des chevrons de repli.
 //!
 //! Deux feuilles toutes faites : [`StyleSheet::egui_md`] (par défaut) et [`StyleSheet::rustidian`] (d'après
 //! l'éditeur Rustidian, proche d'Obsidian). Chaque réglage est un champ public : on part d'une feuille et on en
@@ -81,6 +81,16 @@ pub struct CalloutStyle {
     pub radius: f32,
 }
 
+/// Rendu du panneau « Propriétés » du frontmatter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PropertiesLook {
+    /// lignes « nom | valeur » sans titre, trait fin dessous, pastilles grises à chasse fixe (egui-md)
+    Lines,
+    /// titre « Propriétés » qui replie le panneau, icône du type devant chaque nom, étiquettes teintées de
+    /// l'accent (Rustidian / Obsidian)
+    Grid,
+}
+
 /// Côté des chevrons de repli des titres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FoldSide {
@@ -106,6 +116,7 @@ pub struct StyleSheet {
     pub inline_code_scale: f32,
     pub quote: QuoteStyle,
     pub callout: CalloutStyle,
+    pub properties: PropertiesLook,
     pub fold_side: FoldSide,
 }
 
@@ -116,7 +127,7 @@ impl Default for StyleSheet {
 }
 
 impl StyleSheet {
-    /// Le rendu d'egui-md : titres modérés, citations grises, admonitions à barre.
+    /// Le rendu d'egui-md : titres modérés, citations grises, admonitions à barre, propriétés en lignes.
     pub fn egui_md() -> Self {
         StyleSheet {
             fonts: TextFonts::Bundled,
@@ -127,12 +138,13 @@ impl StyleSheet {
             inline_code_scale: 0.92,
             quote: QuoteStyle { indent: 18.0, bar_width: 3.0, bar: QuoteBar::Muted },
             callout: CalloutStyle { look: CalloutLook::Bar, palette: CalloutPalette::Material, fill: 0.12, radius: 0.0 },
+            properties: PropertiesLook::Lines,
             fold_side: FoldSide::Right,
         }
     }
 
     /// Le rendu de Rustidian (proche d'Obsidian) : titres plus grands (H1 gras, les autres demi-gras), citations à
-    /// fine barre d'accent, admonitions en carte, chevrons de repli à gauche.
+    /// fine barre d'accent, admonitions en carte, panneau « Propriétés » à icônes, chevrons de repli à gauche.
     pub fn rustidian() -> Self {
         // tailles de Rustidian pour un texte de 18 px : 32,436 / 28,836 / 25,632 / 22,788 ; code 16 et 15,75
         StyleSheet {
@@ -144,6 +156,7 @@ impl StyleSheet {
             inline_code_scale: 0.889,
             quote: QuoteStyle { indent: 17.0, bar_width: 2.0, bar: QuoteBar::Accent },
             callout: CalloutStyle { look: CalloutLook::Card, palette: CalloutPalette::Obsidian, fill: 0.102, radius: 7.0 },
+            properties: PropertiesLook::Grid,
             fold_side: FoldSide::Left,
         }
     }
