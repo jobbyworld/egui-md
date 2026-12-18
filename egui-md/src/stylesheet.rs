@@ -227,7 +227,7 @@ fn callout_kind(ty: &str) -> Kind {
         "question" | "help" | "faq" | "warning" | "caution" | "attention" => Kind::Warning,
         "failure" | "fail" | "missing" | "danger" | "error" | "bug" => Kind::Danger,
         "example" => Kind::Example,
-        "quote" | "cite" => Kind::Quote,
+        "quote" | "cite" | "details" => Kind::Quote,
         _ => Kind::Note,
     }
 }

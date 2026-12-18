@@ -29,6 +29,7 @@ Ce dossier illustre **toutes les possibilités de l'éditeur**. Ouvrez-le avec l
 | [[09-taches-obsidian]] | états, dates, récurrences, mentions, blocs filtrés |
 | [[10-proprietes]] | le panneau « Propriétés » du frontmatter |
 | [[11-saisie-et-raccourcis]] | menu `/`, émojis, raccourcis, recherche |
+| [[12-html]] | les balises HTML courantes : texte, `<details>`, centrage, images |
 
 > [!tip] Astuce
 > Placez le caret dans un bloc (callout, tableau, image, frontmatter…) : sa **syntaxe Markdown réapparaît**. Dès que vous en sortez, le widget revient. Le fichier enregistré est exactement le texte tapé.

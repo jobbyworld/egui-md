@@ -88,6 +88,10 @@ pub fn classify(line: &str) -> LineCls {
     c.quote_end = i;
     c.content = i;
     let rest = &line[i..];
+    if parse_html_tag(rest).is_some_and(|t| t.name == "hr" && !t.closing) {
+        c.rule = true;
+        return c;
+    }
     let mut marks = rest.bytes().filter(|b| !b.is_ascii_whitespace());
     let first = marks.clone().next();
     if matches!(first, Some(b'-' | b'*' | b'_')) && marks.clone().count() >= 3 && marks.all(|b| Some(b) == first) {
@@ -252,6 +256,11 @@ pub struct LineInfo {
     pub heading_no: Option<String>,
     /// bloc widget contenant la ligne (indice dans `Structure::widgets`)
     pub widget: Option<usize>,
+    /// la ligne n'a que des balises HTML de bloc (`<div align="center">`, `</details>`, `<summary>…</summary>`…) :
+    /// cachée hors du caret
+    pub html_only: bool,
+    /// dans un `<div align="center">`, `<center>`, `<p align="center">` : centrée
+    pub centered: bool,
 }
 
 impl LineInfo {
@@ -388,7 +397,7 @@ impl Structure {
             let kind;
             let mut cls = LineCls::default();
             if front_last.is_some_and(|f| i <= f) {
-                st.lines.push(LineInfo { start, end, cls, kind: LineKind::Front, num: None, para: None, heading_no: None, widget: None });
+                st.lines.push(LineInfo { start, end, cls, kind: LineKind::Front, num: None, para: None, heading_no: None, widget: None, html_only: false, centered: false });
                 start = end + 1;
                 continue;
             }
@@ -463,12 +472,13 @@ impl Structure {
             } else {
                 None
             };
-            st.lines.push(LineInfo { start, end, cls, kind, num, para, heading_no, widget });
+            st.lines.push(LineInfo { start, end, cls, kind, num, para, heading_no, widget, html_only: false, centered: false });
             start = end + 1;
         }
         if let Some(a) = para_start {
             st.paras.push(a..st.lines.len());
         }
+        html_blocks(text, &mut st);
         st.widgets = detect_widgets(text, &st);
         for (k, w) in st.widgets.iter().enumerate() {
             for i in w.lines.clone() {
@@ -559,6 +569,30 @@ fn detect_widgets(text: &str, st: &Structure) -> Vec<Widget> {
                 let lang = fence_lang(&lt[l.cls.quote_end..]);
                 let kind = if lang.eq_ignore_ascii_case("mermaid") { WidgetKind::Mermaid } else { WidgetKind::Code { lang } };
                 out.push(Widget { lines: i..j, range: span(i, j), kind });
+                i = j;
+                continue;
+            }
+            LineKind::Text if l.cls.quote == 0 && l.cls.list.is_none() && details_open(lt.trim()).is_some() => {
+                let open = details_open(lt.trim()).unwrap_or(false);
+                // jusqu'au `</details>` qui le ferme (les `<details>` imbriqués comptés)
+                let mut depth = 0usize;
+                let mut j = i;
+                let mut title = String::new();
+                while j < lines.len() {
+                    let t = &text[lines[j].start..lines[j].end];
+                    if title.is_empty() {
+                        title = summary_text(t).unwrap_or_default();
+                    }
+                    depth += html_tags(t).iter().filter(|t| t.name == "details" && !t.closing).count();
+                    let closed = html_tags(t).iter().filter(|t| t.name == "details" && t.closing).count();
+                    depth = depth.saturating_sub(closed);
+                    j += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                let title = if title.is_empty() { "Détails".to_string() } else { title };
+                out.push(Widget { lines: i..j, range: span(i, j), kind: WidgetKind::Callout { ty: "details".into(), fold: Some(if open { '+' } else { '-' }), title } });
                 i = j;
                 continue;
             }
@@ -728,6 +762,9 @@ fn parse_block_line(t: &str) -> Option<(String, BlockFilter)> {
 
 /// `![alt](src)` / `![alt|400](src)` / `![alt|800x400](src)` occupant toute la ligne.
 pub fn parse_image_line(t: &str) -> Option<WidgetKind> {
+    if let Some((kind, _)) = html_image_line(t) {
+        return Some(kind);
+    }
     let rest = t.strip_prefix("![")?;
     let close = rest.find("](")?;
     let alt_full = &rest[..close];
@@ -790,26 +827,40 @@ pub fn parse_callout(content: &str) -> Option<(String, Option<char>, String)> {
 // ---------------------------------------------------------------------------------------------
 // Éléments inline
 
-pub const BOLD: u8 = 1;
-pub const ITAL: u8 = 2;
-pub const STRIKE: u8 = 4;
-pub const CODE: u8 = 8;
-pub const LINK: u8 = 16;
+pub const BOLD: u16 = 1;
+pub const ITAL: u16 = 2;
+pub const STRIKE: u16 = 4;
+pub const CODE: u16 = 8;
+pub const LINK: u16 = 16;
 /// lien wiki `[[cible#section|alias]]`
-pub const WIKI: u8 = 32;
+pub const WIKI: u16 = 32;
 /// surlignage `==texte==`
-pub const MARK: u8 = 64;
+pub const MARK: u16 = 64;
 /// mention `@nom` / `@[nom composé]` (destination : le nom)
-pub const MENTION: u8 = 128;
+pub const MENTION: u16 = 128;
+/// souligné `<u>` / `<ins>`
+pub const UNDER: u16 = 1 << 8;
+/// touche `<kbd>`
+pub const KBD: u16 = 1 << 9;
+/// indice `<sub>`
+pub const SUB: u16 = 1 << 10;
+/// exposant `<sup>`
+pub const SUP: u16 = 1 << 11;
+/// couleur `<span style="color: …">` / `<font color="…">` (la couleur : [`Span::color`])
+pub const COLOR: u16 = 1 << 12;
+/// saut de ligne `<br>` (la balise est la marque ; l'affichage la remplace par un retour à la ligne)
+pub const BR: u16 = 1 << 13;
 
 /// Élément inline : plage, style, délimiteurs à masquer (offsets relatifs à l'unité analysée),
 /// destination des liens (cible brute d'un lien wiki : `note#section`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Span {
     pub range: Range<usize>,
-    pub style: u8,
+    pub style: u16,
     pub marks: Vec<Range<usize>>,
     pub url: Option<String>,
+    /// couleur d'un [`COLOR`] (rouge, vert, bleu)
+    pub color: Option<[u8; 3]>,
 }
 
 /// Éléments inline d'un fragment Markdown (gras, italique, barré, liens, liens wiki, code, surlignage).
@@ -817,7 +868,7 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES | Options::ENABLE_WIKILINKS;
     let mut out = vec![];
     // pile : (style, plage, début du 1er enfant, fin du dernier enfant, destination)
-    type Frame = (u8, Range<usize>, Option<usize>, usize, Option<String>);
+    type Frame = (u16, Range<usize>, Option<usize>, usize, Option<String>);
     fn child(stack: &mut [Frame], r: &Range<usize>) {
         if let Some(top) = stack.last_mut() {
             top.2.get_or_insert(r.start);
@@ -825,6 +876,7 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
         }
     }
     let mut stack: Vec<Frame> = vec![];
+    let mut html = HtmlInline::default();
     for (ev, r) in Parser::new_ext(text, opts).into_offset_iter() {
         match ev {
             Event::Start(t) => {
@@ -849,7 +901,7 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
                     if b < range.end {
                         marks.push(b..range.end);
                     }
-                    out.push(Span { range: range.clone(), style, marks, url });
+                    out.push(Span { range: range.clone(), style, marks, url, color: None });
                     child(&mut stack, &range);
                 }
             }
@@ -859,12 +911,16 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
                 let n = s.bytes().take_while(|&b| b == b'`').count();
                 let m = s.bytes().rev().take_while(|&b| b == b'`').count().min(n);
                 if n > 0 && r.len() >= n + m {
-                    out.push(Span { range: r.clone(), style: CODE, marks: vec![r.start..r.start + n, r.end - m..r.end], url: None });
+                    out.push(Span { range: r.clone(), style: CODE, marks: vec![r.start..r.start + n, r.end - m..r.end], url: None, color: None });
                 }
             }
             Event::Text(_) => {
                 child(&mut stack, &r);
                 highlights(text, r.clone(), &mut out);
+            }
+            Event::InlineHtml(_) => {
+                child(&mut stack, &r);
+                html.tag(&text[r.clone()], r.clone(), &mut out);
             }
             _ => child(&mut stack, &r),
         }
@@ -876,10 +932,316 @@ pub fn inline_spans(text: &str) -> Vec<Span> {
             continue;
         }
         let marks = if text[r.clone()].starts_with("@[") { vec![r.start + 1..r.start + 2, r.end - 1..r.end] } else { vec![] };
-        out.push(Span { range: r, style: MENTION, marks, url: Some(name) });
+        out.push(Span { range: r, style: MENTION, marks, url: Some(name), color: None });
     }
     out.sort_by_key(|s| s.range.start);
     out
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTML dans le texte : les balises courantes des notes (Obsidian, GitHub) ; les autres restent du texte
+
+/// Une balise HTML : nom en minuscules, fermante, attributs (noms en minuscules, valeurs sans guillemets).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HtmlTag {
+    pub name: String,
+    pub closing: bool,
+    pub attrs: Vec<(String, String)>,
+}
+
+impl HtmlTag {
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+}
+
+/// Lit une balise `<nom attr="v" …>`, `</nom>` ou `<nom/>` (tout `s`, espaces autour permis). `None` pour un
+/// commentaire, une déclaration ou un texte qui n'est pas une balise.
+pub fn parse_html_tag(s: &str) -> Option<HtmlTag> {
+    let s = s.trim();
+    let inner = s.strip_prefix('<')?.strip_suffix('>')?;
+    let inner = inner.strip_suffix('/').unwrap_or(inner);
+    let (closing, inner) = match inner.strip_prefix('/') {
+        Some(rest) => (true, rest),
+        None => (false, inner),
+    };
+    let name_len = inner.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(inner.len());
+    if name_len == 0 || !inner.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let name = inner[..name_len].to_ascii_lowercase();
+    let mut attrs = vec![];
+    let mut rest = inner[name_len..].trim_start();
+    while !rest.is_empty() {
+        let n = rest.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(rest.len());
+        if n == 0 {
+            return None;
+        }
+        let key = rest[..n].to_ascii_lowercase();
+        rest = rest[n..].trim_start();
+        let mut value = String::new();
+        if let Some(after) = rest.strip_prefix('=') {
+            let after = after.trim_start();
+            let (v, tail) = match after.chars().next() {
+                Some(q @ ('"' | '\'')) => {
+                    let end = after[1..].find(q)? + 1;
+                    (&after[1..end], &after[end + 1..])
+                }
+                _ => {
+                    let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                    (&after[..end], &after[end..])
+                }
+            };
+            value = v.to_string();
+            rest = tail.trim_start();
+        }
+        attrs.push((key, value));
+    }
+    Some(HtmlTag { name, closing, attrs })
+}
+
+/// Couleur CSS : `#rgb`, `#rrggbb`, `rgb(r, g, b)` ou un nom courant.
+pub fn css_color(s: &str) -> Option<[u8; 3]> {
+    let s = s.trim().to_ascii_lowercase();
+    if let Some(h) = s.strip_prefix('#') {
+        let v = |i: usize, n: usize| u8::from_str_radix(&h[i..i + n], 16).ok();
+        return match h.len() {
+            3 => Some([v(0, 1)? * 17, v(1, 1)? * 17, v(2, 1)? * 17]),
+            6 | 8 => Some([v(0, 2)?, v(2, 2)?, v(4, 2)?]),
+            _ => None,
+        };
+    }
+    if let Some(args) = s.strip_prefix("rgb(").or_else(|| s.strip_prefix("rgba(")).and_then(|a| a.strip_suffix(')')) {
+        let mut it = args.split(',').map(|x| x.trim().parse::<f32>().ok().map(|f| f.clamp(0.0, 255.0) as u8));
+        return Some([it.next()??, it.next()??, it.next()??]);
+    }
+    Some(match s.as_str() {
+        "red" => [229, 57, 53],
+        "darkred" => [139, 0, 0],
+        "green" => [46, 160, 67],
+        "darkgreen" => [0, 100, 0],
+        "lime" => [0, 200, 0],
+        "blue" => [30, 136, 229],
+        "darkblue" => [0, 0, 139],
+        "navy" => [0, 0, 128],
+        "orange" => [245, 124, 0],
+        "yellow" => [214, 170, 0],
+        "gold" => [212, 160, 23],
+        "purple" => [142, 36, 170],
+        "violet" => [143, 0, 255],
+        "magenta" | "fuchsia" => [216, 27, 96],
+        "pink" => [236, 64, 122],
+        "cyan" | "aqua" => [0, 172, 193],
+        "teal" => [0, 128, 128],
+        "brown" => [121, 85, 72],
+        "gray" | "grey" => [128, 128, 128],
+        "black" => [0, 0, 0],
+        "white" => [255, 255, 255],
+        _ => return None,
+    })
+}
+
+/// La couleur d'un `style="… color: X; …"`.
+fn style_color(style: &str) -> Option<[u8; 3]> {
+    style.split(';').find_map(|decl| {
+        let (k, v) = decl.split_once(':')?;
+        (k.trim().eq_ignore_ascii_case("color")).then(|| css_color(v)).flatten()
+    })
+}
+
+/// Style d'une balise ouvrante prise en charge : (style, destination, couleur).
+fn html_style(t: &HtmlTag) -> Option<(u16, Option<String>, Option<[u8; 3]>)> {
+    Some(match t.name.as_str() {
+        "b" | "strong" => (BOLD, None, None),
+        "i" | "em" | "cite" | "dfn" | "var" => (ITAL, None, None),
+        "s" | "del" | "strike" => (STRIKE, None, None),
+        "u" | "ins" => (UNDER, None, None),
+        "mark" => (MARK, None, None),
+        "code" | "tt" | "samp" => (CODE, None, None),
+        "kbd" => (KBD, None, None),
+        "sub" => (SUB, None, None),
+        "sup" => (SUP, None, None),
+        "a" => (LINK, Some(t.attr("href")?.to_string()), None),
+        "span" | "font" => {
+            let c = t.attr("color").and_then(css_color).or_else(|| t.attr("style").and_then(style_color))?;
+            (COLOR, None, Some(c))
+        }
+        _ => return None,
+    })
+}
+
+/// Une balise ouverte : nom, plage de la balise, style, destination, couleur.
+type OpenTag = (String, Range<usize>, u16, Option<String>, Option<[u8; 3]>);
+
+/// Les balises HTML ouvertes d'un fragment, jusqu'à leur fermeture.
+#[derive(Default)]
+struct HtmlInline {
+    open: Vec<OpenTag>,
+}
+
+impl HtmlInline {
+    fn tag(&mut self, s: &str, r: Range<usize>, out: &mut Vec<Span>) {
+        // un commentaire est caché
+        if s.starts_with("<!--") {
+            out.push(Span { range: r.clone(), style: 0, marks: vec![r], url: None, color: None });
+            return;
+        }
+        let Some(t) = parse_html_tag(s) else { return };
+        if t.name == "br" {
+            out.push(Span { range: r.clone(), style: BR, marks: vec![r], url: None, color: None });
+            return;
+        }
+        if t.closing {
+            if let Some(k) = self.open.iter().rposition(|o| o.0 == t.name) {
+                let (_, open, style, url, color) = self.open.remove(k);
+                out.push(Span { range: open.start..r.end, style, marks: vec![open, r], url, color });
+            }
+            return;
+        }
+        if let Some((style, url, color)) = html_style(&t) {
+            self.open.push((t.name, r, style, url, color));
+        }
+    }
+}
+
+/// Balises de bloc qui peuvent occuper seules une ligne (cachée hors du caret).
+const BLOCK_TAGS: &[&str] = &["div", "center", "p", "details", "summary", "section", "article", "header", "footer", "figure", "figcaption", "br"];
+
+/// Les balises d'une ligne, dans l'ordre (le texte entre elles ignoré).
+pub fn html_tags(line: &str) -> Vec<HtmlTag> {
+    let mut out = vec![];
+    let mut rest = line;
+    while let Some(a) = rest.find('<') {
+        let Some(b) = rest[a..].find('>') else { break };
+        if let Some(t) = parse_html_tag(&rest[a..a + b + 1]) {
+            out.push(t);
+        }
+        rest = &rest[a + b + 1..];
+    }
+    out
+}
+
+/// La ligne n'est faite que de balises de bloc (et du texte d'un `<summary>`) : ses balises.
+fn block_tags_line(t: &str) -> Option<Vec<HtmlTag>> {
+    let t = t.trim();
+    if !t.starts_with('<') {
+        return None;
+    }
+    let mut out = vec![];
+    let mut rest = t;
+    let mut in_summary = false;
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('<') {
+            let end = r.find('>')? + 1;
+            let tag = parse_html_tag(&rest[..end + 1])?;
+            if !BLOCK_TAGS.contains(&tag.name.as_str()) {
+                return None;
+            }
+            if tag.name == "summary" {
+                in_summary = !tag.closing;
+            }
+            out.push(tag);
+            rest = rest[end + 1..].trim_start();
+        } else if in_summary {
+            // le titre d'un `<summary>` : jusqu'à sa balise fermante
+            let end = rest.to_ascii_lowercase().find("</summary")?;
+            rest = &rest[end..];
+        } else {
+            return None;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Une balise qui centre ce qu'elle contient.
+fn centers(t: &HtmlTag) -> bool {
+    t.name == "center"
+        || t.attr("align").is_some_and(|a| a.eq_ignore_ascii_case("center"))
+        || t.attr("style").is_some_and(|s| s.replace(' ', "").to_ascii_lowercase().contains("text-align:center"))
+}
+
+/// Une ligne qui ouvre un `<details>` : est-il ouvert d'emblée (`<details open>`) ?
+fn details_open(t: &str) -> Option<bool> {
+    let first = block_tags_line(t)?.into_iter().next()?;
+    (first.name == "details" && !first.closing).then(|| first.attr("open").is_some())
+}
+
+/// Le texte du `<summary>…</summary>` d'une ligne, sans ses balises.
+fn summary_text(t: &str) -> Option<String> {
+    let low = t.to_ascii_lowercase();
+    let a = low.find("<summary")?;
+    let a = a + t[a..].find('>')? + 1;
+    let b = a + low[a..].find("</summary")?;
+    let mut out = String::new();
+    let mut tag = false;
+    for c in t[a..b].chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    Some(out.trim().to_string())
+}
+
+/// Une image HTML seule sur sa ligne, éventuellement dans des balises de bloc ou un lien (`<p align="center"><img
+/// src="a.png" width="300"></p>`) : l'image, et si elle est centrée.
+pub fn html_image_line(t: &str) -> Option<(WidgetKind, bool)> {
+    let t = t.trim();
+    if !t.starts_with('<') {
+        return None;
+    }
+    let mut img = None;
+    let mut center = false;
+    let mut rest = t;
+    while !rest.is_empty() {
+        let r = rest.strip_prefix('<')?;
+        let end = r.find('>')? + 1;
+        let tag = parse_html_tag(&rest[..end + 1])?;
+        match tag.name.as_str() {
+            "img" if img.is_none() => img = Some(tag),
+            n if BLOCK_TAGS.contains(&n) || n == "a" => center |= !tag.closing && centers(&tag),
+            _ => return None,
+        }
+        rest = rest[end + 1..].trim_start();
+    }
+    let img = img?;
+    let px = |k: &str| img.attr(k).and_then(|v| v.trim_end_matches("px").trim().parse::<f32>().ok());
+    let kind = WidgetKind::Image { alt: img.attr("alt").unwrap_or("").to_string(), src: img.attr("src")?.to_string(), width: px("width"), height: px("height") };
+    Some((kind, center))
+}
+
+/// Les lignes de balises de bloc et les lignes centrées (hors code et frontmatter).
+fn html_blocks(text: &str, st: &mut Structure) {
+    // balises ouvertes qui contiennent la ligne : (nom, centre)
+    let mut open: Vec<(String, bool)> = vec![];
+    for l in st.lines.iter_mut() {
+        if l.is_code() || l.kind == LineKind::Front {
+            continue;
+        }
+        let t = &text[l.start..l.end];
+        let inside = open.iter().any(|o| o.1);
+        if let Some(tags) = block_tags_line(t) {
+            l.html_only = true;
+            for tag in tags {
+                if tag.name == "br" || tag.name == "summary" {
+                    continue;
+                }
+                if tag.closing {
+                    if let Some(k) = open.iter().rposition(|o| o.0 == tag.name) {
+                        open.truncate(k);
+                    }
+                } else {
+                    open.push((tag.name.clone(), centers(&tag)));
+                }
+            }
+        } else if let Some((_, center)) = html_image_line(t) {
+            l.centered = center || inside;
+        } else {
+            l.centered = inside;
+        }
+    }
 }
 
 /// Caractère d'un nom de mention simple (`@jean-luc.martin`).
@@ -984,7 +1346,7 @@ fn bare_urls(text: &str, out: &mut Vec<Span>) {
         }
     }
     for r in found {
-        out.push(Span { range: r.clone(), style: LINK, marks: vec![], url: Some(text[r].to_string()) });
+        out.push(Span { range: r.clone(), style: LINK, marks: vec![], url: Some(text[r].to_string()), color: None });
     }
 }
 
@@ -1000,7 +1362,7 @@ fn highlights(text: &str, r: Range<usize>, out: &mut Vec<Span>) {
         let body = &s[inner..b];
         if !body.is_empty() && !body.starts_with(' ') && !body.ends_with(' ') {
             let (a, b) = (r.start + a, r.start + b);
-            out.push(Span { range: a..b + 2, style: MARK, marks: vec![a..a + 2, b..b + 2], url: None });
+            out.push(Span { range: a..b + 2, style: MARK, marks: vec![a..a + 2, b..b + 2], url: None, color: None });
             i = b + 2 - r.start;
         } else {
             i = inner;
@@ -1210,6 +1572,60 @@ mod tests {
         let sp = inline_spans("à @[Jean Dupont] !");
         let m = sp.iter().find(|s| s.style == MENTION).unwrap();
         assert_eq!(m.marks, vec![4..5, 16..17]);
+    }
+
+    #[test]
+    fn the_common_html_tags_are_inline_spans() {
+        let t = "a <b>gras</b>, <kbd>Ctrl</kbd>+<kbd>C</kbd>, H<sub>2</sub>O, x<sup>2</sup>, <u>sous</u> <span style=\"color: #ff0000\">rouge</span> <a href=\"https://ex.com\">lien</a><br>fin <!-- caché --> `<b>code</b>` <x>inconnu</x> <b>ouvert";
+        let sp = inline_spans(t);
+        let got: Vec<_> = sp.iter().map(|s| (&t[s.range.clone()], s.style, s.marks.iter().map(|m| &t[m.clone()]).collect::<Vec<_>>())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("<b>gras</b>", BOLD, vec!["<b>", "</b>"]),
+                ("<kbd>Ctrl</kbd>", KBD, vec!["<kbd>", "</kbd>"]),
+                ("<kbd>C</kbd>", KBD, vec!["<kbd>", "</kbd>"]),
+                ("<sub>2</sub>", SUB, vec!["<sub>", "</sub>"]),
+                ("<sup>2</sup>", SUP, vec!["<sup>", "</sup>"]),
+                ("<u>sous</u>", UNDER, vec!["<u>", "</u>"]),
+                ("<span style=\"color: #ff0000\">rouge</span>", COLOR, vec!["<span style=\"color: #ff0000\">", "</span>"]),
+                ("<a href=\"https://ex.com\">lien</a>", LINK, vec!["<a href=\"https://ex.com\">", "</a>"]),
+                ("<br>", BR, vec!["<br>"]),
+                ("<!-- caché -->", 0, vec!["<!-- caché -->"]),
+                ("`<b>code</b>`", CODE, vec!["`", "`"]),
+            ]
+        );
+        assert_eq!(sp.iter().find(|s| s.style == COLOR).unwrap().color, Some([255, 0, 0]));
+        assert_eq!(sp.iter().find(|s| s.style == LINK).unwrap().url.as_deref(), Some("https://ex.com"));
+        assert_eq!(css_color("Red"), Some([229, 57, 53]));
+        assert_eq!(css_color("#0f0"), Some([0, 255, 0]));
+        assert_eq!(css_color("rgb(1, 2, 3)"), Some([1, 2, 3]));
+        let tag = parse_html_tag("<img src='a b.png' width=300 />").unwrap();
+        assert_eq!((tag.name.as_str(), tag.attr("src"), tag.attr("width")), ("img", Some("a b.png"), Some("300")));
+    }
+
+    #[test]
+    fn block_html_lines_images_rules_and_details() {
+        let t = "<div align=\"center\">\n\n# Titre\n\n<img src=\"logo.png\" width=\"120px\" alt=\"Logo\">\n\n</div>\n\n<hr>\n\n<details>\n<summary>Plus <b>de</b> détails</summary>\n\nCaché\n\n</details>\n\n<p align=\"center\"><img src=\"b.png\"></p>\n\nfin <div>\n";
+        let st = Structure::new(t);
+        let line = |s: &str| st.lines.iter().position(|l| &t[l.start..l.end] == s).unwrap();
+        for s in ["<div align=\"center\">", "</div>", "<details>", "<summary>Plus <b>de</b> détails</summary>", "</details>"] {
+            assert!(st.lines[line(s)].html_only, "{s}");
+        }
+        assert!(!st.lines[line("fin <div>")].html_only);
+        assert!(st.lines[line("# Titre")].centered);
+        assert!(st.lines[line("<img src=\"logo.png\" width=\"120px\" alt=\"Logo\">")].centered);
+        assert!(!st.lines[line("Caché")].centered);
+        assert!(st.lines[line("<p align=\"center\"><img src=\"b.png\"></p>")].centered);
+        assert_eq!(st.lines[line("<hr>")].kind, LineKind::Rule);
+        let kinds: Vec<_> = st.widgets.iter().map(|w| (&t[w.range.clone()], w.kind.clone())).collect();
+        assert!(kinds.contains(&("<img src=\"logo.png\" width=\"120px\" alt=\"Logo\">", WidgetKind::Image { alt: "Logo".into(), src: "logo.png".into(), width: Some(120.0), height: None })));
+        assert!(kinds.contains(&("<p align=\"center\"><img src=\"b.png\"></p>", WidgetKind::Image { alt: String::new(), src: "b.png".into(), width: None, height: None })));
+        let d = st.widgets.iter().find(|w| matches!(w.kind, WidgetKind::Callout { .. })).unwrap();
+        assert_eq!(d.kind, WidgetKind::Callout { ty: "details".into(), fold: Some('-'), title: "Plus de détails".into() });
+        assert_eq!(&t[d.range.clone()], "<details>\n<summary>Plus <b>de</b> détails</summary>\n\nCaché\n\n</details>");
+        let open = Structure::new("<details open><summary>T</summary>\nx\n</details>\n");
+        assert_eq!(open.widgets[0].kind, WidgetKind::Callout { ty: "details".into(), fold: Some('+'), title: "T".into() });
     }
 
     #[test]

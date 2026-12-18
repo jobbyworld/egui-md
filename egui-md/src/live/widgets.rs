@@ -73,6 +73,8 @@ pub struct Env<'a> {
     /// mentions retenues par un bloc `[mention]`
     pub mentions: &'a [md_core::live::tasks::MentionRef],
     pub today: Option<&'a str>,
+    /// le widget est dans un `<div align="center">` (ou `<p align="center"><img …></p>`) : centré
+    pub center: bool,
 }
 
 thread_local! {
@@ -294,7 +296,12 @@ fn image(ui: &mut Ui, ws: &mut WidgetState, env: &Env, src: &str, width: Option<
         w = w.min(m);
     }
     let links = svg_file_links(ws, env, src).or_else(|| svg_loaded_links(ui, ws, &uri));
-    let shown = add_image(ui, egui::Image::new(uri), w, Color32::WHITE, env.image_scroll && width.is_none());
+    let scroll = env.image_scroll && width.is_none();
+    let shown = if env.center {
+        ui.vertical_centered(|ui| add_image(ui, egui::Image::new(uri), w, Color32::WHITE, scroll)).inner
+    } else {
+        add_image(ui, egui::Image::new(uri), w, Color32::WHITE, scroll)
+    };
     if let (Some(shown), Some((key, links))) = (shown, links) {
         diagram_clicks(ui, ws, &links, shown, key);
     }
@@ -510,18 +517,47 @@ fn diagram_clicks(ui: &mut Ui, ws: &mut WidgetState, links: &[DiagramLink], show
     }
 }
 
-/// Texte d'une cellule : éléments inline stylés, syntaxe retirée.
+/// Le rendu des balises HTML d'un texte (`<u>`, `<kbd>`, `<sub>`, `<sup>`, `<span style="color">`), par-dessus le
+/// format du reste : `f` les styles inline de md-core, `color` celle d'un `<span>`.
+pub fn html_format(tf: &mut TextFormat, f: u16, color: Option<Color32>, size: f32, th: &Theme) {
+    use md_core::live::syntax::{KBD, SUB, SUP, UNDER};
+    if let Some(c) = color {
+        tf.color = c;
+    }
+    if f & KBD != 0 {
+        tf.font_id = FontId::monospace(size * th.sheet.inline_code_scale);
+        tf.background = th.code_bg;
+    }
+    if f & (SUB | SUP) != 0 {
+        tf.font_id.size *= 0.72;
+        tf.valign = if f & SUP != 0 { egui::Align::TOP } else { egui::Align::BOTTOM };
+    }
+    if f & UNDER != 0 {
+        tf.underline = Stroke::new(1.0, tf.color);
+    }
+}
+
+/// Texte d'une cellule : éléments inline stylés, syntaxe retirée ; un `<br>` y est un retour à la ligne.
 pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> LayoutJob {
+    const HIDDEN: u32 = 1 << 17;
+    const BREAK: u32 = 1 << 18;
     let n = s.len();
-    let mut st = vec![0u16; n];
+    let mut st = vec![0u32; n];
+    let mut colors: Vec<Option<Color32>> = vec![None; n];
     for sp in inline_spans(s) {
         for b in sp.range.clone() {
-            st[b] |= sp.style as u16;
+            st[b] |= sp.style as u32;
+            if let Some([r, g, bl]) = sp.color {
+                colors[b] = Some(Color32::from_rgb(r, g, bl));
+            }
         }
         for m in &sp.marks {
             for b in m.clone() {
-                st[b] |= 1 << 9;
+                st[b] |= HIDDEN;
             }
+        }
+        if sp.style == md_core::live::syntax::BR {
+            st[sp.range.start] |= BREAK;
         }
     }
     let mut job = LayoutJob::default();
@@ -530,11 +566,18 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
     while a < n {
         let f = st[a];
         let mut b = a + 1;
-        while b < n && (st[b] == f || !s.is_char_boundary(b)) {
+        while b < n && ((st[b] == f && colors[b] == colors[a]) || !s.is_char_boundary(b)) {
             b += 1;
         }
-        if f & (1 << 9) == 0 {
-            let f8 = f as u8;
+        if f & BREAK != 0 {
+            job.append("\n", 0.0, TextFormat { font_id: th.text_font(size, crate::Weight::Regular, false).0, color, ..Default::default() });
+            // le reste de la balise est caché
+            b = a + 1;
+            while b < n && st[b] & HIDDEN != 0 && st[b] & BREAK == 0 && st[b] as u16 == f as u16 {
+                b += 1;
+            }
+        } else if f & HIDDEN == 0 {
+            let f8 = f as u16;
             let link = f8 & (LINK | WIKI) != 0;
             let bold = f8 & BOLD != 0;
             let weight = if bold { th.sheet.bold_weight } else { crate::Weight::Regular };
@@ -543,10 +586,7 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
             } else {
                 th.text_font(size, weight, f8 & ITAL != 0)
             };
-            job.append(
-                &s[a..b],
-                0.0,
-                TextFormat {
+            let mut tf = TextFormat {
                     font_id,
                     color: if f8 & MENTION != 0 {
                         th.accent
@@ -570,8 +610,9 @@ pub fn rich_job(s: &str, th: &Theme, size: f32, color: Color32, wrap: f32) -> La
                     strikethrough: if f8 & STRIKE != 0 { Stroke::new(1.0, th.weak) } else { Stroke::NONE },
                     underline: if link { Stroke::new(1.0, th.link.gamma_multiply(0.5)) } else { Stroke::NONE },
                     ..Default::default()
-                },
-            );
+                };
+            html_format(&mut tf, f8, colors[a].filter(|_| !link), size, th);
+            job.append(&s[a..b], 0.0, tf);
         }
         a = b;
     }
@@ -638,6 +679,10 @@ pub fn table_links(ui: &Ui, src: &str, th: &Theme, avail: f32) -> Vec<(Rect, Str
                             hidden[b] = true;
                         }
                     }
+                    // un `<br>` est affiché comme un caractère (le retour à la ligne de `rich_job`)
+                    if sp.style == md_core::live::syntax::BR {
+                        hidden[sp.range.start] = false;
+                    }
                 }
                 let mut shown_before = vec![0usize; txt.len() + 1];
                 let mut n = 0;
@@ -700,6 +745,9 @@ pub fn cell_link(ui: &Ui, th: &Theme, txt: &str, wrap: f32, align: Align, local:
             for b in m.clone() {
                 skip[b] = true;
             }
+        }
+        if sp.style == md_core::live::syntax::BR {
+            skip[sp.range.start] = false;
         }
     }
     let src_b = (0..txt.len()).filter(|&b| !skip[b]).nth(shown)?;

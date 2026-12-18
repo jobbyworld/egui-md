@@ -1616,6 +1616,7 @@ impl MarkdownEditor {
                 let block_mentions = if let WidgetKind::Mentions(o) = &w.kind { mention_rows(lay, w.lines.start, o) } else { vec![] };
                 let env = Env {
                     th,
+                    center: lay.st.lines[w.lines.start].centered,
                     outline: &outline,
                     tasks: &block_tasks,
                     mentions: &block_mentions,

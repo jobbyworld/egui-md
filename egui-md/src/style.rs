@@ -31,6 +31,7 @@ pub fn callout_style(ty: &str) -> (Color32, &'static str) {
         "bug" => (c(245, 0, 87), "Bug"),
         "example" => (c(124, 77, 255), "Exemple"),
         "quote" | "cite" => (c(158, 158, 158), "Citation"),
+        "details" => (c(158, 158, 158), "Détails"),
         _ => (c(68, 138, 255), "Note"),
     }
 }
@@ -107,6 +108,8 @@ pub(crate) fn paint_callout_icon(p: &egui::Painter, c: egui::Pos2, size: f32, ty
         }
         // guillemet
         "quote" | "cite" => glyph("\u{201C}", 1.5),
+        // triangle (`<details>`)
+        "details" => line(&[(-0.35, -0.65), (0.45, 0.0), (-0.35, 0.65), (-0.35, -0.65)]),
         // crayon (note et types inconnus)
         _ => {
             line(&[(-0.7, 0.7), (-0.55, 0.15), (0.35, -0.75), (0.75, -0.35), (-0.15, 0.55), (-0.7, 0.7)]);
