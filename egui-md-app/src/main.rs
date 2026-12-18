@@ -61,6 +61,8 @@ struct App {
     toolbar: bool,
     numbers: bool,
     floating_toc: bool,
+    /// sections repliables (chevron devant ou après chaque titre)
+    folds: bool,
     /// feuille de style : « egui-md » ou « rustidian »
     sheet: String,
     /// police du texte : « Inter » (intégrée) ou une famille du système
@@ -113,6 +115,7 @@ impl App {
             toolbar: flag("toolbar", true),
             numbers: flag("numbers", false),
             floating_toc: flag("floating_toc", true),
+            folds: flag("folds", true),
             sheet: get("sheet").filter(|s| s == "rustidian").unwrap_or_else(|| "egui-md".into()),
             text_font: get("text_font").unwrap_or_else(|| INTER.into()),
             #[cfg(target_os = "linux")]
@@ -169,6 +172,7 @@ impl App {
         ed.set_image_picker(true);
         ed.set_floating_toc(self.floating_toc);
         ed.set_heading_numbers(self.numbers);
+        ed.set_fold_sections(self.folds);
         ed.set_style_sheet(self.style_sheet());
         ed.set_max_width(self.width);
         ed.set_source_mode(self.source);
@@ -538,6 +542,7 @@ impl App {
     fn apply_view(&mut self) {
         self.ed.set_floating_toc(self.floating_toc);
         self.ed.set_heading_numbers(self.numbers);
+        self.ed.set_fold_sections(self.folds);
         self.ed.set_style_sheet(self.style_sheet());
         self.ed.set_max_width(self.width);
         self.ed.set_source_mode(self.source);
@@ -699,6 +704,7 @@ impl App {
             let mut changed = false;
             changed |= ui.checkbox(&mut self.source, "Source Markdown").changed();
             changed |= ui.checkbox(&mut self.numbers, "Numéros des titres").changed();
+            changed |= ui.checkbox(&mut self.folds, "Sections repliables").changed();
             changed |= ui.checkbox(&mut self.floating_toc, "Sommaire flottant").changed();
             ui.checkbox(&mut self.toolbar, "Barre de mise en forme");
             if changed {
@@ -759,6 +765,7 @@ impl App {
         storage.set_string("toolbar", self.toolbar.to_string());
         storage.set_string("numbers", self.numbers.to_string());
         storage.set_string("floating_toc", self.floating_toc.to_string());
+        storage.set_string("folds", self.folds.to_string());
         storage.set_string("sheet", self.sheet.clone());
         storage.set_string("text_font", self.text_font.clone());
         storage.set_string("export", self.export.encode());

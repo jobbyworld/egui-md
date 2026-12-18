@@ -1,4 +1,5 @@
-//! Feuille de style de l'éditeur : tailles et graisses du texte, rendu des citations.
+//! Feuille de style de l'éditeur : tailles et graisses du texte, rendu des citations
+//! et des chevrons de repli.
 //!
 //! Deux feuilles toutes faites : [`StyleSheet::egui_md`] (par défaut) et [`StyleSheet::rustidian`] (d'après
 //! l'éditeur Rustidian, proche d'Obsidian). Chaque réglage est un champ public : on part d'une feuille et on en
@@ -50,6 +51,15 @@ pub struct QuoteStyle {
     pub bar: QuoteBar,
 }
 
+/// Côté des chevrons de repli des titres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FoldSide {
+    /// dans la marge de gauche, devant le titre (Rustidian / Obsidian)
+    Left,
+    /// à droite de la colonne (egui-md : la marge de gauche reste au sommaire flottant)
+    Right,
+}
+
 /// Feuille de style de l'éditeur (voir le module).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleSheet {
@@ -65,6 +75,7 @@ pub struct StyleSheet {
     /// taille du `code` dans le texte, en multiple de la taille de la ligne
     pub inline_code_scale: f32,
     pub quote: QuoteStyle,
+    pub fold_side: FoldSide,
 }
 
 impl Default for StyleSheet {
@@ -84,11 +95,12 @@ impl StyleSheet {
             code_block_scale: 0.87,
             inline_code_scale: 0.92,
             quote: QuoteStyle { indent: 18.0, bar_width: 3.0, bar: QuoteBar::Muted },
+            fold_side: FoldSide::Right,
         }
     }
 
     /// Le rendu de Rustidian (proche d'Obsidian) : titres plus grands (H1 gras, les autres demi-gras), citations à
-    /// fine barre d'accent.
+    /// fine barre d'accent, chevrons de repli à gauche.
     pub fn rustidian() -> Self {
         // tailles de Rustidian pour un texte de 18 px : 32,436 / 28,836 / 25,632 / 22,788 ; code 16 et 15,75
         StyleSheet {
@@ -99,6 +111,7 @@ impl StyleSheet {
             code_block_scale: 0.875,
             inline_code_scale: 0.889,
             quote: QuoteStyle { indent: 17.0, bar_width: 2.0, bar: QuoteBar::Accent },
+            fold_side: FoldSide::Left,
         }
     }
 
