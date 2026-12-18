@@ -85,6 +85,10 @@ pub struct MarkdownEditor {
     preedit: Option<std::ops::Range<usize>>,
     /// glisser commencé dans le widget (sélection à la souris)
     dragging: bool,
+    /// unité du glisser en cours : caractère (1 clic), mot (2 clics), ligne (3 clics), avec la plage de départ
+    drag_unit: DragUnit,
+    /// dernier appui (instant, position, nombre de clics rapprochés) : double et triple clic comptés à l'appui
+    last_press: Option<(f64, Pos2, u8)>,
     caches: Rc<RefCell<Caches>>,
     /// (version du texte, structure, copie du texte)
     st: Option<(u64, Rc<Structure>, Rc<str>)>,
@@ -185,6 +189,17 @@ pub struct MarkdownEditor {
 /// Largeur de la marge des numéros de titres et des chevrons de repli.
 const NUMBERS_W: f32 = 56.0;
 const CHEVRON_W: f32 = 20.0;
+/// Délai maximal (s) et écart maximal (points) entre deux appuis d'un double ou triple clic.
+const MULTI_CLICK_DELAY: f64 = 0.4;
+const MULTI_CLICK_SLOP: f32 = 6.0;
+
+/// Unité de la sélection à la souris.
+#[derive(Clone, Debug, PartialEq)]
+enum DragUnit {
+    Char,
+    Word(std::ops::Range<usize>),
+    Line(std::ops::Range<usize>),
+}
 
 /// Contexte de mise en page d'une frame.
 struct Frame<'a> {
@@ -202,6 +217,8 @@ impl MarkdownEditor {
             desired_x: None,
             preedit: None,
             dragging: false,
+            drag_unit: DragUnit::Char,
+            last_press: None,
             caches: Default::default(),
             st: None,
             lay: None,
@@ -925,7 +942,22 @@ impl MarkdownEditor {
                     if wiki { wikilink_clicked = Some(url) } else { link_clicked = Some(url) }
                 } else {
                     let b = lay.src_at(local.to_vec2());
-                    self.doc.set_sel(if shift { Sel::new(self.doc.sel.anchor, b) } else { Sel::caret(b) });
+                    // clics rapprochés au même endroit : 2 = mot, 3 = ligne, puis on recommence
+                    let count = match self.last_press {
+                        Some((t, q, n)) if now - t <= MULTI_CLICK_DELAY && (q - p).length() <= MULTI_CLICK_SLOP && !shift => n % 3 + 1,
+                        _ => 1,
+                    };
+                    self.last_press = Some((now, p, count));
+                    self.drag_unit = match count {
+                        2 => DragUnit::Word(word_at(&self.doc.text, b)),
+                        3 => DragUnit::Line(self.line_range(b)),
+                        _ => DragUnit::Char,
+                    };
+                    self.doc.set_sel(match &self.drag_unit {
+                        DragUnit::Word(r) | DragUnit::Line(r) => Sel::new(r.start, r.end),
+                        DragUnit::Char if shift => Sel::new(self.doc.sel.anchor, b),
+                        DragUnit::Char => Sel::caret(b),
+                    });
                     self.doc.break_group();
                     self.dragging = true;
                     self.desired_x = None;
@@ -933,7 +965,15 @@ impl MarkdownEditor {
             }
             if self.dragging && ui.input(|i| i.pointer.primary_down()) {
                 let b = lay.src_at(local.to_vec2());
-                self.doc.set_sel(Sel::new(self.doc.sel.anchor, b));
+                let sel = match &self.drag_unit {
+                    DragUnit::Char => Sel::new(self.doc.sel.anchor, b),
+                    // par mots / par lignes : la plage de départ reste sélectionnée, l'autre bout s'aligne sur l'unité
+                    DragUnit::Word(r0) | DragUnit::Line(r0) => {
+                        let r = if matches!(self.drag_unit, DragUnit::Word(_)) { word_at(&self.doc.text, b) } else { self.line_range(b) };
+                        if r.start < r0.start { Sel::new(r0.end, r.start) } else { Sel::new(r0.start, r.end.max(r0.end)) }
+                    }
+                };
+                self.doc.set_sel(sel);
                 if !rect.contains(p) {
                     ui.scroll_to_rect(Rect::from_center_size(p, vec2(1.0, 1.0)), None);
                 }
@@ -941,15 +981,6 @@ impl MarkdownEditor {
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.dragging = false;
-        }
-        if resp.double_clicked() {
-            let r = word_at(&self.doc.text, self.doc.sel.head);
-            self.doc.set_sel(Sel::new(r.start, r.end));
-        }
-        if resp.triple_clicked() {
-            let h = self.doc.sel.head;
-            let (a, b) = (self.doc.line_start(h), self.doc.line_end(h));
-            self.doc.set_sel(Sel::new(a, (b + 1).min(self.doc.text.len())));
         }
         // clic droit sur une case : menu des états (à faire, en cours, faite, annulée, reportée…)
         if resp.secondary_clicked()
@@ -1921,6 +1952,14 @@ thread_local! {
 /// Coloration syntaxique partagée (le chargement des définitions syntect est coûteux).
 fn shared_highlighter() -> Rc<crate::code::Highlighter> {
     HIGHLIGHTER.with(Rc::clone)
+}
+
+impl MarkdownEditor {
+    /// Ligne source de l'octet `b`, saut de ligne compris (triple clic).
+    fn line_range(&self, b: usize) -> std::ops::Range<usize> {
+        let (a, e) = (self.doc.line_start(b), self.doc.line_end(b));
+        a..(e + 1).min(self.doc.text.len())
+    }
 }
 
 /// Texte d'un titre sans `#` ni syntaxe inline.
