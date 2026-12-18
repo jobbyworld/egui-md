@@ -462,6 +462,9 @@ fn static_render_returns_headings_and_links() {
     let st = h.state().1.clone().unwrap();
     let hs: Vec<_> = st.headings.iter().map(|x| (x.level, x.text.as_str())).collect();
     assert_eq!(hs, [(1, "Intro"), (2, "Détails"), (3, "Sous-partie"), (1, "Annexe")]);
+    // le numéro affiché, à part du texte (la table des matières du PDF le met devant)
+    let ns: Vec<_> = st.headings.iter().map(|x| x.number.as_str()).collect();
+    assert_eq!(ns, ["1", "1.1", "1.1.1", "2"]);
     assert!(st.headings.windows(2).all(|w| w[0].y < w[1].y));
     assert_eq!(st.links.len(), 1);
     assert_eq!(st.links[0].url, "https://ex.com");
@@ -1383,4 +1386,71 @@ fn text_size_relays_out_the_widgets() {
     h.run();
     let large = h.state().1;
     assert!(large > normal * 1.15, "{normal} → {large}");
+}
+
+/// Les balises HTML courantes : en ligne (gras, souligné, touches, indice, exposant, couleur, lien, `<br>`, commentaire
+/// caché) et dans une cellule de table ; une balise inconnue reste du texte.
+const HTML_DOC: &str = "Du <b>gras</b>, de l'<i>italique</i>, <u>souligné</u>, <s>barré</s>, <mark>surligné</mark>.\n\
+Touches : <kbd>Ctrl</kbd> + <kbd>C</kbd> ; H<sub>2</sub>O et x<sup>2</sup>.\n\
+<span style=\"color: red\">Rouge</span>, <font color=\"#1e88e5\">bleu</font>, un <a href=\"https://ex.com\">lien</a>.<!-- caché -->\n\
+Première ligne<br>deuxième ligne<br/>troisième.\n\
+\n\
+| Colonne | Détail |\n\
+|---|---|\n\
+| a<br>b | <b>gras</b> et <kbd>Tab</kbd> |\n\
+\n\
+Une <x>balise inconnue</x> reste visible.\n";
+
+#[test]
+fn snapshot_html_inline() {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 360.0)).allow_missing_glyphs().build_ui_state(
+        |ui, e: &mut MarkdownEditor| {
+            e.show_static(ui);
+        },
+        MarkdownEditor::new(HTML_DOC),
+    );
+    h.run();
+    h.run();
+    h.snapshot("html_inline");
+}
+
+/// `<br>` coupe la ligne : le rendu est plus haut que sans lui.
+#[test]
+fn a_br_breaks_the_line() {
+    let height = |md: &str| {
+        let mut h = Harness::builder().with_size(Vec2::new(600.0, 200.0)).allow_missing_glyphs().build_ui_state(
+            |ui, s: &mut (MarkdownEditor, f32)| {
+                s.1 = s.0.show_static(ui).height;
+            },
+            (MarkdownEditor::new(md), 0.0),
+        );
+        h.run();
+        h.run();
+        h.state().1
+    };
+    let (one, two) = (height("Une deux\n"), height("Une<br>deux\n"));
+    assert!(two > one + 10.0, "{one} {two}");
+}
+
+/// Les blocs HTML : centrage (`<div align="center">`), image `<img>`, `<hr>`, `<details>` fermé et ouvert ; les lignes
+/// de balises seules sont cachées.
+const HTML_BLOCKS: &str = "<div align=\"center\">\n\n# Titre centré\n\nUn paragraphe centré, assez long pour passer à la ligne dans la colonne de six cents points de large.\n\n<img src=\"logo.svg\" width=\"64\" alt=\"Logo\">\n\n</div>\n\nAvant la règle.\n\n<hr>\n\n<details>\n<summary>Cliquer pour <b>voir</b></summary>\n\nLe contenu caché.\n\n</details>\n\n<details open>\n<summary>Déjà ouvert</summary>\n\n- un\n- deux\n\n</details>\n\nFin.\n";
+
+#[test]
+fn snapshot_html_blocks() {
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 520.0)).allow_missing_glyphs().build_ui_state(
+        |ui, e: &mut MarkdownEditor| {
+            egui_extras::install_image_loaders(ui.ctx());
+            e.show_static(ui);
+        },
+        {
+            let mut e = MarkdownEditor::new(HTML_BLOCKS);
+            e.set_base_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../sample/images"));
+            e
+        },
+    );
+    for _ in 0..6 {
+        h.run();
+    }
+    h.snapshot("html_blocks");
 }

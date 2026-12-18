@@ -13,7 +13,7 @@ use std::sync::Arc;
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{Color32, Context, FontId, Galley, Stroke, Vec2};
 use md_core::live::Sel;
-use md_core::live::syntax::{BOLD, CODE, ITAL, InlineCache, LINK, LineKind, MARK, MENTION, STRIKE, Structure, WIKI, WidgetKind};
+use md_core::live::syntax::{BOLD, BR, CODE, ITAL, InlineCache, LINK, LineKind, MARK, MENTION, STRIKE, Structure, WIKI, WidgetKind};
 
 /// Préfixe des destinations de mentions dans `Built::links` (jamais dans une adresse) : `\u{1}nom`.
 pub const MENTION_PREFIX: char = '\u{1}';
@@ -96,17 +96,22 @@ pub struct LineView {
     pub role: Role,
     /// hauteur de l'aperçu sous la ligne (`Role::Preview`)
     pub extra: f32,
+    /// largeur où le texte de la ligne passe à la ligne (une ligne centrée a son origine au milieu)
+    pub wrap: f32,
 }
 
 /// Marge verticale autour d'un widget.
 pub const WIDGET_PAD: f32 = 6.0;
 
-const DIM: u16 = 1 << 8;
-const HIDE: u16 = 1 << 9;
-const MISSING: u16 = 1 << 10;
-/// métadonnée de tâche (pastille) ; sa variante (couleur) dans les bits 12 à 14
-const TMETA: u16 = 1 << 11;
-const TMETA_SHIFT: u16 = 12;
+// format d'un octet du texte : les styles inline de md-core (bits 0 à 15), puis ceux-ci
+const DIM: u32 = 1 << 16;
+const HIDE: u32 = 1 << 17;
+const MISSING: u32 = 1 << 18;
+/// métadonnée de tâche (pastille) ; sa variante (couleur) dans les bits 20 à 22
+const TMETA: u32 = 1 << 19;
+const TMETA_SHIFT: u32 = 20;
+/// couleur d'un `<span style="color">` : rang dans les couleurs de la ligne, plus un (bits 24 à 31)
+const COLOR_SHIFT: u32 = 24;
 /// retrait du texte d'un bloc de code dans son cadre
 pub const CODE_PAD_X: f32 = 14.0;
 /// hauteur d'une fence masquée : la marge haute et basse du cadre d'un bloc de code
@@ -290,6 +295,16 @@ impl Layout {
         if self.fold_by[i].is_some() {
             return Role::Hidden;
         }
+        // une ligne de balises HTML de bloc (`<div align="center">`, `</details>`…) : cachée hors du caret ; la
+        // première ligne d'un `<details>` est son titre
+        let l = &self.st.lines[i];
+        if l.html_only && !self.revealed(i) {
+            let header = l.widget.is_some_and(|k| self.st.widgets[k].lines.start == i);
+            let shown = l.widget.is_some_and(|k| self.wrev[k]);
+            if !header && !shown {
+                return Role::Hidden;
+            }
+        }
         let Some(k) = self.st.lines[i].widget else { return Role::Normal };
         let w = &self.st.widgets[k];
         if self.opts.hide_frontmatter && w.kind == WidgetKind::Frontmatter {
@@ -327,6 +342,13 @@ impl Layout {
             LineKind::Heading(h) => th.base * if h <= 2 { 0.9 } else { 0.5 },
             _ => 0.0,
         };
+        // un `<details>` (admonition sans `> `) : son texte en retrait comme celui d'une admonition
+        if l.cls.quote == 0
+            && let Some(k) = l.widget
+            && matches!(self.st.widgets[k].kind, WidgetKind::Callout { .. })
+        {
+            x += self.quote_indent();
+        }
         // admonition en carte : marge en haut de la carte, place de l'icône devant le titre
         if let Some((_, true, _)) = self.card_line(i) {
             pad_top += CARD_PAD;
@@ -337,7 +359,12 @@ impl Layout {
             pad_top = 0.0;
         }
         let role = self.role(i);
-        let mut v = LineView { x, y: 0.0, pad_top, h: 0.0, revealed, role, extra: 0.0 };
+        let wrap = (self.width - x - 4.0).max(40.0);
+        // ligne centrée (`<div align="center">`) : les rangées sont centrées autour de l'origine, au milieu
+        if l.centered && !revealed && !self.opts.source && l.widget.is_none() {
+            x += wrap * 0.5;
+        }
+        let mut v = LineView { x, y: 0.0, pad_top, h: 0.0, revealed, role, extra: 0.0, wrap };
         v.h = match role {
             Role::Hidden => 0.0,
             Role::WidgetTop(k) => self.widget_h(k, c) + 2.0 * WIDGET_PAD,
@@ -446,7 +473,7 @@ impl Layout {
         }
         let size = self.base_size(i);
         let chars = self.text[l.content()..l.end].chars().count() as f32;
-        let rows = (chars * size * 0.5 / (self.width - v.x).max(40.0)).ceil().max(1.0);
+        let rows = (chars * size * 0.5 / v.wrap.max(40.0)).ceil().max(1.0);
         v.pad_top + rows * size * 1.3 + self.pad_bottom(i)
     }
 
@@ -644,9 +671,11 @@ impl Layout {
 
         // style par octet du contenu
         let n = l.end - content;
-        let mut st = vec![0u16; n];
+        let mut st = vec![0u32; n];
+        // couleurs des `<span style="color">` de la ligne (leur rang plus un dans les bits de COLOR_SHIFT)
+        let mut palette: Vec<Color32> = vec![];
         let mut links = vec![];
-        let mut set = |a: usize, b: usize, f: u16| {
+        let mut set = |a: usize, b: usize, f: u32| {
             let (a, b) = (a.max(content), b.min(l.end));
             for x in a..b.max(a) {
                 st[x - content] |= f;
@@ -654,8 +683,17 @@ impl Layout {
         };
         let hide = if revealed { DIM } else { HIDE };
         // en-tête de callout : `[!type]±` masqué, couleur du type, titre par défaut si vide
-        let mut callout: Option<(Color32, Option<&'static str>)> = None;
+        let mut callout: Option<(Color32, Option<String>)> = None;
         if let Some(k) = l.widget
+            && let WidgetKind::Callout { ty, title, .. } = &self.st.widgets[k].kind
+            && i == self.st.widgets[k].lines.start
+            && l.cls.quote == 0
+        {
+            // `<details>` : ses balises cachées, le texte de son `<summary>` pour titre
+            set(content, l.end, hide);
+            let color = th.sheet.callout_color(ty, th.dark);
+            callout = Some((color, (!revealed).then(|| title.clone())));
+        } else if let Some(k) = l.widget
             && let WidgetKind::Callout { ty, title, .. } = &self.st.widgets[k].kind
             && i == self.st.widgets[k].lines.start
         {
@@ -668,7 +706,7 @@ impl Layout {
             }
             m += s[m..].len() - s[m..].trim_start().len();
             set(content, content + m, hide);
-            callout = Some((color, (title.is_empty() && !revealed).then_some(default)));
+            callout = Some((color, (title.is_empty() && !revealed).then(|| default.to_string())));
         }
         // couleurs de la coloration syntaxique d'une ligne de code
         let colors = self.code_colors(i, content);
@@ -686,7 +724,13 @@ impl Layout {
                 if a >= l.end || b <= content {
                     continue;
                 }
-                let mut style = sp.style as u16;
+                let mut style = sp.style as u32;
+                if let Some([r, g, b]) = sp.color
+                    && palette.len() < 255
+                {
+                    palette.push(Color32::from_rgb(r, g, b));
+                    style |= (palette.len() as u32) << COLOR_SHIFT;
+                }
                 if sp.style == WIKI
                     && let (Some(f), Some(u)) = (&self.opts.wiki_exists, &sp.url)
                     && !f(u)
@@ -717,7 +761,7 @@ impl Layout {
                     let open_ids = md_core::live::tasks::open_ids(&all);
                     m.value.split(',').any(|d| open_ids.contains(d.trim()))
                 };
-                let variant: u16 = match m.field {
+                let variant: u32 = match m.field {
                     Field::DependsOn if open && blocked() => 1,
                     Field::Due if open && today.is_some_and(|t| m.value.as_str() < t) => 1,
                     Field::Due if open && today.is_some_and(|t| m.value.as_str() == t) => 2,
@@ -738,8 +782,8 @@ impl Layout {
         // format
         let size = self.base_size(i);
         let mono = l.is_code() || self.opts.source;
-        let color = match (&l.kind, callout) {
-            (_, Some((c, _))) => c,
+        let color = match (&l.kind, &callout) {
+            (_, Some((c, _))) => *c,
             (LineKind::Heading(_), _) => self.opts.heading_color.unwrap_or(th.strong),
             _ => th.text,
         };
@@ -754,8 +798,8 @@ impl Layout {
             _ if callout.is_some() && self.card_line(i).is_some() => Some(Weight::SemiBold),
             _ => None,
         };
-        let fmt = |f: u16| {
-            let (f8, link) = (f as u8, f & (LINK | WIKI) as u16 != 0);
+        let fmt = |f: u32| {
+            let (f8, link) = (f as u16, f & (LINK | WIKI) as u32 != 0);
             let code = mono || f8 & CODE != 0;
             // graisse : celle du titre, ou celle du gras ; la plus forte des deux
             let bold = f8 & BOLD != 0;
@@ -793,7 +837,7 @@ impl Layout {
                     ..Default::default()
                 };
             }
-            TextFormat {
+            let mut tf = TextFormat {
                 font_id: font,
                 color: c,
                 italics: skew,
@@ -809,11 +853,18 @@ impl Layout {
                 strikethrough: if f8 & STRIKE != 0 || task_done { Stroke::new(1.0, th.weak) } else { Stroke::NONE },
                 underline: if link && f & MISSING == 0 { Stroke::new(1.0, th.link.gamma_multiply(0.5)) } else { Stroke::NONE },
                 ..Default::default()
-            }
+            };
+            let colored = (f >> COLOR_SHIFT) as usize;
+            let colored = (colored > 0 && f & DIM == 0 && !link).then(|| palette.get(colored - 1).copied()).flatten();
+            crate::live::widgets::html_format(&mut tf, f8, colored, size, th);
+            tf
         };
 
         let mut job = LayoutJob::default();
-        job.wrap.max_width = (self.width - v.x - 4.0).max(40.0);
+        job.wrap.max_width = v.wrap;
+        if l.centered && !revealed && !self.opts.source && l.widget.is_none() {
+            job.halign = egui::Align::Center;
+        }
         let mut segs = vec![];
         let mut dc = 0usize;
         if let (true, false, Some(no)) = (self.opts.heading_numbers, self.opts.margin_numbers, &l.heading_no) {
@@ -825,7 +876,7 @@ impl Layout {
             segs.push(Seg { src: content..content, disp: 0..k, shown: false });
             dc = k;
         }
-        if let Some((_, Some(title))) = callout {
+        if let Some((_, Some(title))) = &callout {
             let k = title.chars().count();
             job.append(title, 0.0, fmt(0));
             segs.push(Seg { src: l.end..l.end, disp: dc..dc + k, shown: false });
@@ -840,7 +891,14 @@ impl Layout {
             }
             let src = content + a..content + b;
             if f & HIDE != 0 {
-                segs.push(Seg { src, disp: dc..dc, shown: false });
+                // `<br>` : un retour à la ligne à sa place (ajouté à l'affichage, sans source)
+                let breaks = if f as u16 & BR != 0 { text[src.clone()].to_ascii_lowercase().matches("<br").count() } else { 0 };
+                segs.push(Seg { src: src.clone(), disp: dc..dc, shown: false });
+                for _ in 0..breaks {
+                    job.append("\n", 0.0, fmt(0));
+                    segs.push(Seg { src: src.end..src.end, disp: dc..dc + 1, shown: false });
+                    dc += 1;
+                }
             } else {
                 let s = &text[src.clone()];
                 let k = s.chars().count();
@@ -955,7 +1013,7 @@ impl Hasher for Fx {
 
 /// Couleurs (texte, fond) d'une pastille de tâche : 0 neutre, 1 échéance dépassée, 2 échéance du jour,
 /// 3 date de fin, 4 priorité haute, 5 moyenne, 6 basse.
-fn task_meta_colors(variant: u16, th: &Theme) -> (Color32, Color32) {
+fn task_meta_colors(variant: u32, th: &Theme) -> (Color32, Color32) {
     let tint = |c: Color32| (c, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), if th.dark { 40 } else { 28 }));
     let (red, orange, green, blue) = if th.dark {
         (Color32::from_rgb(255, 110, 100), Color32::from_rgb(240, 170, 60), Color32::from_rgb(110, 200, 120), Color32::from_rgb(120, 170, 255))
