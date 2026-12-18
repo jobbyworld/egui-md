@@ -120,6 +120,11 @@ pub struct MarkdownEditor {
     fm_open: bool,
     fm_error: Option<String>,
     fm_rect: Option<Rect>,
+    /// types imposés aux propriétés (hôte, ou choisis dans le panneau) ; `prop_types_changed` : choix à enregistrer
+    prop_types: std::collections::HashMap<String, PropType>,
+    prop_types_changed: bool,
+    /// « Ajouter une propriété » : le champ d'ajout prendra le focus
+    fm_focus_add: bool,
     /// colonne de contenu : largeur maximale, largeur par défaut, place (0 gauche … 1 droite)
     max_width: Option<f32>,
     default_width: Option<f32>,
@@ -209,10 +214,20 @@ struct Frame<'a> {
     focused: bool,
 }
 
+/// Le document d'une note qu'on ouvre : le caret juste après le frontmatter (au début, il l'afficherait en source).
+fn opened_doc(markdown: &str) -> Doc {
+    let mut doc = Doc::new(markdown);
+    let fm = md_core::frontmatter::split(markdown).0.len();
+    if fm > 0 {
+        doc.set_sel(Sel::caret(fm));
+    }
+    doc
+}
+
 impl MarkdownEditor {
     pub fn new(markdown: &str) -> Self {
         MarkdownEditor {
-            doc: Doc::new(markdown),
+            doc: opened_doc(markdown),
             id_salt: Id::new("egui_md_live"),
             desired_x: None,
             preedit: None,
@@ -241,6 +256,9 @@ impl MarkdownEditor {
             fm_open: true,
             fm_error: None,
             fm_rect: None,
+            prop_types: Default::default(),
+            prop_types_changed: false,
+            fm_focus_add: false,
             max_width: None,
             default_width: None,
             align: 0.5,
@@ -542,7 +560,10 @@ impl MarkdownEditor {
     /// Taille du texte normal (15 par défaut, comme Claude) ; titres et code en sont des multiples. `None` : la taille
     /// du texte de l'`ui` de l'hôte.
     pub fn set_text_size(&mut self, size: Option<f32>) {
-        self.text_size = size;
+        if self.text_size != size {
+            self.text_size = size;
+            self.lay = None;
+        }
     }
 
     /// Sommaire flottant (pastille en haut à droite de la zone de défilement de `show`).
@@ -607,9 +628,44 @@ impl MarkdownEditor {
         self.props = Some(Rc::new(host));
     }
 
-    /// Types des propriétés (sans hôte complet).
+    /// Types imposés aux propriétés, par-dessus ceux de l'hôte (par exemple ceux enregistrés par l'application).
+    /// L'utilisateur les change dans le panneau (clic sur l'icône du type, clic droit sur la ligne) : voir
+    /// [`Self::property_types`] et [`Self::take_property_types_changed`].
     pub fn set_property_types(&mut self, types: std::collections::HashMap<String, PropType>) {
-        self.props = Some(Rc::new(TypeMap(types)));
+        self.prop_types = types;
+    }
+
+    /// Types imposés aux propriétés (donnés par [`Self::set_property_types`] ou choisis dans le panneau).
+    pub fn property_types(&self) -> &std::collections::HashMap<String, PropType> {
+        &self.prop_types
+    }
+
+    /// Impose (ou retire, `None`) le type d'une propriété.
+    pub fn set_property_type(&mut self, key: &str, ty: Option<PropType>) {
+        match ty {
+            Some(t) => self.prop_types.insert(key.to_string(), t),
+            None => self.prop_types.remove(key),
+        };
+        self.prop_types_changed = true;
+    }
+
+    /// `true` une fois après qu'un type a été choisi dans le panneau (l'hôte l'enregistre).
+    pub fn take_property_types_changed(&mut self) -> bool {
+        std::mem::take(&mut self.prop_types_changed)
+    }
+
+    /// Ouvre le panneau des propriétés et met le focus sur « ajouter une propriété » ; sans frontmatter, en crée un
+    /// (vide) en tête du document.
+    pub fn add_property(&mut self) {
+        if md_core::frontmatter::split(&self.doc.text).0.is_empty() {
+            let block = "---\n---\n";
+            let sel = self.doc.sel.map(&[Change::new(0..0, block.to_string())]);
+            // le caret reste après les propriétés (dedans, elles s'afficheraient en source)
+            let sel = if sel.min() < block.len() { Sel::caret(block.len()) } else { sel };
+            self.doc.apply(vec![Change::new(0..0, block.to_string())], Some(sel), EditKind::Block, 0.0);
+        }
+        self.fm_open = true;
+        self.fm_focus_add = true;
     }
 
     /// La numérotation des titres continue `start` (texte inclus sous un titre d'un autre document).
@@ -697,7 +753,7 @@ impl MarkdownEditor {
         if markdown == self.doc.text {
             return;
         }
-        self.doc = Doc::new(markdown);
+        self.doc = opened_doc(markdown);
         self.st = None;
         self.lay = None;
         self.menu = None;
@@ -795,6 +851,7 @@ impl MarkdownEditor {
             }
         }
         self.bar_drawn = false;
+        crate::hand_over_clickables(ui.ctx());
         out.unwrap()
     }
 
@@ -812,7 +869,9 @@ impl MarkdownEditor {
 
     /// L'éditeur dans le flux de l'`ui` (la zone de défilement est celle de l'hôte).
     pub fn show_flow(&mut self, ui: &mut Ui) -> Output {
-        with_text_size(ui, self.text_size, |ui| self.show_flow_inner(ui, 0.0))
+        let out = with_text_size(ui, self.text_size, |ui| self.show_flow_inner(ui, 0.0));
+        crate::hand_over_clickables(ui.ctx());
+        out
     }
 
     /// `min_height` : la hauteur que la zone de saisie occupe au moins (la hauteur visible quand l'éditeur a sa
@@ -887,7 +946,15 @@ impl MarkdownEditor {
             // main : lien suivable, ou case à cocher cliquable
             let over_task = !self.opts.source && resp.hover_pos().is_some_and(|p| task_hit(&lay, p - origin, &th).is_some());
             let over_pill = hover_link.as_ref().is_some_and(|(u, _)| u.starts_with(layout::TASK_FIELD_PREFIX));
-            let icon = if (follow && hover_link.is_some()) || cell_link.is_some() || over_task || over_pill { CursorIcon::PointingHand } else { CursorIcon::Text };
+            // hors des champs du panneau des propriétés, rien ne s'y saisit : la flèche
+            let over_fm = resp.hover_pos().is_some_and(|p| self.fm_rect.is_some_and(|r| r.contains(p)));
+            let icon = if (follow && hover_link.is_some()) || cell_link.is_some() || over_task || over_pill {
+                CursorIcon::PointingHand
+            } else if over_fm {
+                CursorIcon::Default
+            } else {
+                CursorIcon::Text
+            };
             ui.ctx().set_cursor_icon(icon);
         }
 
@@ -999,8 +1066,11 @@ impl MarkdownEditor {
         {
             self.task_menu = Some((at, p));
         }
+        // clic droit dans le panneau des propriétés : c'est son menu (le caret n'y entre pas, il l'afficherait en source)
+        let fm_click = resp.secondary_clicked() && resp.interact_pointer_pos().is_some_and(|p| self.fm_rect.is_some_and(|r| r.contains(p)));
         // clic droit ailleurs : le caret y va, sauf dans la sélection (que le menu contextuel de l'hôte garde)
         if resp.secondary_clicked()
+            && !fm_click
             && self.task_menu.is_none()
             && let Some(p) = resp.interact_pointer_pos()
         {
@@ -1012,7 +1082,7 @@ impl MarkdownEditor {
             ui.memory_mut(|m| m.request_focus(id));
         }
         self.task_menu_ui(ui, id, &th, now);
-        if self.context_menu && self.task_menu.is_none() && self.dialog.is_none() {
+        if self.context_menu && self.task_menu.is_none() && self.dialog.is_none() && !fm_click {
             resp.context_menu(|ui| self.context_menu_ui(ui));
         }
 
@@ -1570,19 +1640,43 @@ impl MarkdownEditor {
                     // panneau des propriétés : chaque modification réécrit le frontmatter (ses lignes seules)
                     let end = (w.range.end + 1).min(lay.text.len());
                     let src = lay.text[w.range.start..end].to_string();
-                    let host: Rc<dyn PropertyHost> = self.props.clone().unwrap_or_else(|| Rc::new(TypeMap::default()));
+                    let inner: Rc<dyn PropertyHost> = self.props.clone().unwrap_or_else(|| Rc::new(TypeMap::default()));
+                    let host: Rc<dyn PropertyHost> = if self.prop_types.is_empty() {
+                        inner
+                    } else {
+                        Rc::new(crate::props::Layered { types: self.prop_types.clone(), inner })
+                    };
                     let (ro, mut open, mut err) = (false, self.fm_open, self.fm_error.take());
+                    let mut type_change = None;
+                    let focus_add = std::mem::take(&mut self.fm_focus_add);
                     let r = ui.scope_builder(egui::UiBuilder::new().max_rect(wr).id_salt(id), |ui| {
                         crate::props::panel(
                             ui,
-                            crate::props::Panel { th, read_only: ro, host, id, open: &mut open, raw: None, error: &mut err },
+                            crate::props::Panel {
+                                th,
+                                read_only: ro,
+                                host,
+                                id,
+                                open: &mut open,
+                                raw: None,
+                                error: &mut err,
+                                type_change: &mut type_change,
+                                focus_add,
+                            },
                             &src,
                             &mut |_| {},
                         )
                     });
                     self.fm_open = open;
                     self.fm_error = err;
-                    self.fm_rect = Some(r.response.rect);
+                    if let Some((key, ty)) = type_change {
+                        self.set_property_type(&key, Some(ty));
+                    }
+                    // le chevron de repli « à gauche » est dessiné dans la marge, hors du panneau : la zone
+                    // réservée l'inclut, sinon son clic place aussi le caret dans le frontmatter (affiché en source)
+                    let mut fm = r.response.rect;
+                    fm.min.x -= 24.0;
+                    self.fm_rect = Some(fm);
                     if let Some(new) = r.inner
                         && new != src
                     {

@@ -241,6 +241,8 @@ impl Layout {
         h.write_u64(self.width.to_bits() as u64);
         h.write_u64(self.th.dark as u64);
         h.write_u64(self.th.sheet_key);
+        // taille du texte : un changement refait la mesure (tables, panneau des propriétés…)
+        h.write_u64(self.th.base.to_bits() as u64);
         h.finish()
     }
 

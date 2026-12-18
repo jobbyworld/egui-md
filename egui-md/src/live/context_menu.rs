@@ -103,6 +103,9 @@ impl MarkdownEditor {
             self.pick_image = true;
         }
         ui.menu_button("      Bloc", |ui| self.block_menu_ui(ui));
+        if !self.opts.source && entry(ui, true, false, "Ajouter une propriété", None) {
+            self.add_property();
+        }
         ui.separator();
         if entry(ui, true, false, "Supprimer le bloc", None) {
             self.run(Command::DeleteBlock);

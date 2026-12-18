@@ -31,6 +31,8 @@ const EGUI_FONT: &str = "egui";
 const WIDTHS: [(&str, Option<f32>); 4] =
     [("Étroite", Some(640.0)), ("Normale", Some(760.0)), ("Large", Some(960.0)), ("Pleine largeur", None)];
 const RECENT_MAX: usize = 12;
+/// Tailles du texte du document (le texte normal ; titres et code suivent).
+const TEXT_SIZES: [(&str, &str, f32); 3] = [("small", "Petites", 13.0), ("normal", "Normales", 15.0), ("large", "Grandes", 18.0)];
 
 /// Ce qui attend la réponse à « Enregistrer les modifications ? ».
 #[derive(Clone, PartialEq)]
@@ -69,6 +71,8 @@ struct App {
     callouts: Option<egui_md::CalloutLook>,
     /// police du texte : « Inter » (intégrée) ou une famille du système
     text_font: String,
+    /// taille du texte : « small », « normal » ou « large » (voir `TEXT_SIZES`)
+    text_size: String,
     /// familles du système proposées (avec un vrai gras et un vrai italique)
     system_fonts: Vec<String>,
     source: bool,
@@ -86,6 +90,51 @@ struct App {
     downloads: Vec<paste::Download>,
     /// le titre de la fenêtre envoyé en dernier
     title: String,
+    /// types des propriétés choisis dans le panneau (gardés d'une note et d'une session à l'autre)
+    prop_types: std::collections::HashMap<String, egui_md::PropType>,
+}
+
+/// Types de propriétés enregistrés : une ligne `clé<TAB>type` par propriété.
+fn encode_prop_types(t: &std::collections::HashMap<String, egui_md::PropType>) -> String {
+    use egui_md::PropType as T;
+    let mut v: Vec<String> = t
+        .iter()
+        .filter_map(|(k, ty)| {
+            let n = match ty {
+                T::Text => "text",
+                T::Number => "number",
+                T::Checkbox => "checkbox",
+                T::Date => "date",
+                T::DateTime => "datetime",
+                T::Tags => "tags",
+                T::List => "list",
+                _ => return None,
+            };
+            Some(format!("{k}\t{n}"))
+        })
+        .collect();
+    v.sort();
+    v.join("\n")
+}
+
+fn decode_prop_types(s: &str) -> std::collections::HashMap<String, egui_md::PropType> {
+    use egui_md::PropType as T;
+    s.lines()
+        .filter_map(|l| {
+            let (k, n) = l.split_once('\t')?;
+            let ty = match n {
+                "text" => T::Text,
+                "number" => T::Number,
+                "checkbox" => T::Checkbox,
+                "date" => T::Date,
+                "datetime" => T::DateTime,
+                "tags" => T::Tags,
+                "list" => T::List,
+                _ => return None,
+            };
+            Some((k.to_string(), ty))
+        })
+        .collect()
 }
 
 impl App {
@@ -125,6 +174,7 @@ impl App {
                 _ => None,
             },
             text_font: get("text_font").unwrap_or_else(|| INTER.into()),
+            text_size: get("text_size").filter(|k| TEXT_SIZES.iter().any(|t| t.0 == k)).unwrap_or_else(|| "normal".into()),
             #[cfg(target_os = "linux")]
             system_fonts: system_fonts::available(),
             #[cfg(not(target_os = "linux"))]
@@ -140,6 +190,10 @@ impl App {
             drop_hover: false,
             downloads: vec![],
             title: String::new(),
+            // par défaut, comme Obsidian : `tags` en étiquettes
+            prop_types: get("property_types")
+                .map(|s| decode_prop_types(&s))
+                .unwrap_or_else(|| [("tags".to_string(), egui_md::PropType::Tags)].into()),
         };
         cc.egui_ctx.set_theme(app.theme);
         if let Err(e) = app.apply_text_font(&cc.egui_ctx) {
@@ -181,6 +235,8 @@ impl App {
         ed.set_heading_numbers(self.numbers);
         ed.set_fold_sections(self.folds);
         ed.set_style_sheet(self.style_sheet());
+        ed.set_text_size(Some(self.text_size_pt()));
+        ed.set_property_types(self.prop_types.clone());
         ed.set_max_width(self.width);
         ed.set_source_mode(self.source);
         ed.request_focus();
@@ -557,6 +613,11 @@ impl App {
         self.ed.set_style_sheet(self.style_sheet());
         self.ed.set_max_width(self.width);
         self.ed.set_source_mode(self.source);
+        self.ed.set_text_size(Some(self.text_size_pt()));
+    }
+
+    fn text_size_pt(&self) -> f32 {
+        TEXT_SIZES.iter().find(|t| t.0 == self.text_size).map_or(15.0, |t| t.2)
     }
 
     /// Les raccourcis de l'application (avant l'éditeur, qui garde les siens : ⌘B, ⌘I, ⌘Z…).
@@ -693,6 +754,15 @@ impl App {
                     }
                 }
             });
+            ui.menu_button("Taille du texte", |ui| {
+                for (key, label, _) in TEXT_SIZES {
+                    if ui.add(Button::selectable(self.text_size == key, label).frame_when_inactive(false)).clicked() {
+                        self.text_size = key.into();
+                        self.apply_view();
+                        ui.close();
+                    }
+                }
+            });
             ui.menu_button("Police du texte", |ui| {
                 let names: Vec<String> = [EGUI_FONT, INTER].map(String::from).into_iter().chain(self.system_fonts.iter().cloned()).collect();
                 for name in names {
@@ -787,7 +857,9 @@ impl App {
         storage.set_string("floating_toc", self.floating_toc.to_string());
         storage.set_string("folds", self.folds.to_string());
         storage.set_string("style_sheet", self.sheet.clone());
+        storage.set_string("property_types", encode_prop_types(&self.prop_types));
         storage.set_string("text_font", self.text_font.clone());
+        storage.set_string("text_size", self.text_size.clone());
         storage.set_string(
             "callouts",
             match self.callouts {
@@ -804,6 +876,9 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.ed.take_property_types_changed() {
+            self.prop_types = self.ed.property_types().clone();
+        }
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
         self.intercept_paste(&ctx);

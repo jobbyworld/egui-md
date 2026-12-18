@@ -162,3 +162,23 @@ pub type IncludeResolver = Arc<dyn Fn(&str) -> Option<String>>;
 pub(crate) fn gid(source: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
     egui::Id::new(source)
 }
+
+/// Curseurs : une **main** sur ce qui se clique (boutons, cases, puces, chevrons, entrées de menu…), le **I** sur ce
+/// qui se saisit (les champs le mettent eux-mêmes). À appeler en fin de frame, après les widgets ;
+/// [`MarkdownEditor::show`] le fait. Ne change que le curseur par défaut (la flèche) : un curseur choisi par un widget
+/// (texte, redimensionnement…) reste.
+pub fn hand_over_clickables(ctx: &egui::Context) {
+    if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::Default || ctx.dragged_id().is_some() {
+        return;
+    }
+    let hovered: Vec<egui::Id> = ctx.interaction_snapshot(|i| i.hovered.iter().copied().collect());
+    let clickable = hovered
+        .into_iter()
+        .filter_map(|id| ctx.read_response(id))
+        // un clic seul : les zones qui se glissent aussi (champs, texte sélectionnable, la page de l'éditeur) gardent le leur
+        .any(|r| r.enabled() && r.sense.senses_click() && !r.sense.senses_drag() && r.contains_pointer());
+    if clickable {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+

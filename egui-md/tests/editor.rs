@@ -1262,3 +1262,125 @@ fn snapshot_sheet_default() {
     let mut h = sheet_harness(egui_md::StyleSheet::default());
     h.snapshot("sheet_default");
 }
+
+// ------------------------------------------------------------------ propriétés : types et ajout
+
+fn right_click(h: &mut Harness<'_, MarkdownEditor>, pos: Pos2) {
+    h.event(Event::PointerMoved(pos));
+    h.run();
+    h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+    h.run();
+    h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+    h.run();
+    h.run();
+}
+
+/// Clic sur l'icône du type : le menu des types ; le choix est gardé par l'éditeur et la valeur convertie.
+#[test]
+fn the_type_icon_changes_the_property_type() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness("---\ntitre: Mon titre\nliens: a\n---\n\nCorps.\n");
+    h.run();
+    h.get_by_label("Type de liens : Texte").click();
+    h.run();
+    h.run();
+    h.get_by_label_contains("Liste").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().property_types().get("liens"), Some(&egui_md::PropType::List));
+    assert!(h.state_mut().take_property_types_changed());
+    assert!(h.state().text().contains("liens: [a]") || h.state().text().contains("liens:\n  - a"), "{}", h.state().text());
+}
+
+/// Clic droit dans le panneau : son menu, et le caret n'entre pas dans le frontmatter (pas de source YAML).
+#[test]
+fn right_click_in_the_panel_keeps_the_form() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness("---\ntitre: Mon titre\n---\n\nCorps.\n");
+    h.run();
+    let r = h.get_by_label("Type de titre : Texte").rect();
+    right_click(&mut h, Pos2::new(r.center().x + 300.0, r.center().y));
+    assert!(h.query_by_label_contains("Supprimer la propriété").is_some());
+    let end = "---\ntitre: Mon titre\n---\n".len();
+    assert!(h.state().doc.sel.head >= end || !h.state().has_focus(&h.ctx), "caret dans le frontmatter");
+}
+
+/// « Ajouter une propriété » (clic droit) sans frontmatter : il est créé et le champ d'ajout prend le focus.
+#[test]
+fn add_property_creates_the_frontmatter() {
+    use egui_kittest::kittest::Queryable;
+    let mut ed = MarkdownEditor::new("Corps de la note.\n");
+    ed.set_context_menu(true);
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 420.0)).allow_missing_glyphs().build_ui_state(
+        |ui, ed: &mut MarkdownEditor| {
+            ed.show(ui);
+        },
+        ed,
+    );
+    h.run();
+    right_click(&mut h, Pos2::new(100.0, 14.0));
+    h.get_by_label_contains("Ajouter une propriété").click();
+    h.run();
+    h.run();
+    h.run();
+    assert_eq!(h.state().text(), "---\n---\nCorps de la note.\n");
+    h.get_by_label("Nouvelle propriété").type_text("statut");
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert_eq!(h.state().text(), "---\nstatut:\n---\nCorps de la note.\n");
+}
+
+/// Curseurs du panneau : une main sur ce qui se clique (icône du type), le I sur un champ, la flèche ailleurs.
+#[test]
+fn cursors_tell_clickable_from_editable() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness("---\ntitre: Mon titre\nfait: true\n---\n\nCorps.\n");
+    h.run();
+    let cursor_at = |h: &mut Harness<'_, MarkdownEditor>, p: Pos2| {
+        h.event(Event::PointerMoved(p));
+        h.run();
+        h.run();
+        h.output().platform_output.cursor_icon
+    };
+    let icon = h.get_by_label("Type de titre : Texte").rect().center();
+    assert_eq!(cursor_at(&mut h, icon), egui::CursorIcon::PointingHand, "icône du type");
+    let field = h.get_all_by_label("Valeur de la propriété").next().unwrap().rect().center();
+    assert_eq!(cursor_at(&mut h, field), egui::CursorIcon::Text, "champ de valeur");
+    let check = h.get_by_role(egui::accesskit::Role::CheckBox).rect().center();
+    assert_eq!(cursor_at(&mut h, check), egui::CursorIcon::PointingHand, "case à cocher");
+    // le corps de la note se saisit
+    assert_eq!(cursor_at(&mut h, Pos2::new(300.0, 160.0)), egui::CursorIcon::Text, "corps");
+}
+
+/// À l'ouverture, le caret est après le frontmatter : le panneau des propriétés s'affiche, pas la source YAML.
+#[test]
+fn a_note_opens_with_the_caret_after_the_frontmatter() {
+    let md = "---\ntitre: Mon titre\n---\n\nCorps.\n";
+    let mut ed = MarkdownEditor::new(md);
+    assert_eq!(ed.doc.sel.head, "---\ntitre: Mon titre\n---\n".len());
+    ed.set_markdown("---\na: 1\n---\nX\n");
+    assert_eq!(ed.doc.sel.head, "---\na: 1\n---\n".len());
+    assert_eq!(MarkdownEditor::new("Sans propriétés\n").doc.sel.head, 0);
+}
+
+/// La taille du texte change la mise en page, widgets compris (leur hauteur est remesurée).
+#[test]
+fn text_size_relays_out_the_widgets() {
+    let md = "---\ntitre: Mon titre\nnote: 3\n---\n\n| a | b |\n|--|--|\n| 1 | 2 |\n\nfin\n";
+    let mut h = Harness::builder().with_size(Vec2::new(600.0, 600.0)).allow_missing_glyphs().build_ui_state(
+        |ui, s: &mut (MarkdownEditor, f32)| {
+            s.1 = s.0.show_flow(ui).response.rect.height();
+        },
+        (MarkdownEditor::new(md), 0.0),
+    );
+    h.run();
+    h.run();
+    let normal = h.state().1;
+    h.state_mut().0.set_text_size(Some(20.0));
+    h.run();
+    h.run();
+    let large = h.state().1;
+    assert!(large > normal * 1.15, "{normal} → {large}");
+}

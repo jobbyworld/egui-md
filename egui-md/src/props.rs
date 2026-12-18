@@ -123,9 +123,49 @@ impl PropertyHost for TypeMap {
     }
 }
 
+/// Types qu'on choisit dans le menu d'une propriété (le choix et les types de l'hôte se déclarent par l'hôte).
+pub(crate) const CHOOSABLE: [PropType; 7] =
+    [PropType::Text, PropType::Number, PropType::Checkbox, PropType::Date, PropType::DateTime, PropType::Tags, PropType::List];
+
+/// Hôte avec des types imposés par-dessus : ceux choisis dans le panneau (menu d'une propriété) ou donnés par
+/// `MarkdownEditor::set_property_types`.
+pub(crate) struct Layered {
+    pub types: HashMap<String, PropType>,
+    pub inner: std::rc::Rc<dyn PropertyHost>,
+}
+
+impl PropertyHost for Layered {
+    fn type_of(&self, key: &str, value: &Value) -> PropType {
+        self.types.get(key).cloned().unwrap_or_else(|| self.inner.type_of(key, value))
+    }
+    fn editor(&self, ui: &mut Ui, cx: &PropCtx<'_>, value: &mut Value) -> Option<bool> {
+        self.inner.editor(ui, cx, value)
+    }
+    fn format(&self, key: &str, ty: &PropType, value: &Value) -> Option<String> {
+        self.inner.format(key, ty, value)
+    }
+    fn suggestions(&self, key: &str, ty: &PropType) -> Vec<String> {
+        self.inner.suggestions(key, ty)
+    }
+    fn known_keys(&self) -> Vec<(String, PropType)> {
+        let mut v: Vec<(String, PropType)> = self.inner.known_keys().into_iter().filter(|(k, _)| !self.types.contains_key(k)).collect();
+        v.extend(self.types.iter().map(|(k, t)| (k.clone(), t.clone())));
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+    fn today(&self) -> Option<String> {
+        self.inner.today()
+    }
+}
+
 /// Valeur ramenée au type : permet d'éditer une propriété dont la valeur ne correspond pas au type déclaré.
 fn coerce(v: &Value, ty: &PropType) -> Value {
     match ty {
+        PropType::Text => match v {
+            Value::List(items) => Value::Text(items.join(", ")),
+            Value::Number(_) | Value::Bool(_) | Value::Date(_) | Value::DateTime(_) => Value::Text(v.to_text()),
+            other => other.clone(),
+        },
         PropType::Tags | PropType::List => match v {
             Value::List(_) => v.clone(),
             other => Value::List(other.to_list()),
@@ -544,6 +584,17 @@ pub(crate) struct Panel<'a> {
     /// bascule formulaire / source YAML (absente : pas de bouton)
     pub raw: Option<&'a mut bool>,
     pub error: &'a mut Option<String>,
+    /// type choisi dans le menu d'une propriété (clic sur son icône, clic droit sur sa ligne)
+    pub type_change: &'a mut Option<(String, PropType)>,
+    /// mettre le focus sur le champ « ajouter une propriété » (menu « Ajouter une propriété »)
+    pub focus_add: bool,
+}
+
+/// Menu d'une propriété (`Some(clé)`) ou du panneau (`None`), ouvert en `pos`.
+#[derive(Clone)]
+struct PropMenu {
+    key: Option<String>,
+    pos: egui::Pos2,
 }
 
 /// Panneau des propriétés d'un frontmatter (`source` = bloc `---…---`) ; renvoie la nouvelle source si
@@ -557,7 +608,15 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
         ui.data_mut(|d| d.insert_temp(Id::new("mdprop-today"), t));
     }
     let raw_mode = p.raw.as_deref().copied().unwrap_or(false);
+    if p.focus_add && !ro {
+        *p.open = true;
+    }
+    let mut focus_add = p.focus_add && !ro;
     let open = *p.open;
+    let menu_id = p.id.with("menu");
+    let mut menu: Option<PropMenu> = ui.data(|d| d.get_temp(menu_id));
+    let secondary = !ro && ui.input(|i| i.pointer.secondary_clicked());
+    let pointer = ui.input(|i| i.pointer.interact_pos());
     let base = p.id;
     let mut edits: Vec<FmEdit> = vec![];
     let mut raw_toggle = false;
@@ -656,9 +715,14 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                     if grid {
                         let ty = host.type_of(&e.key, &e.value);
                         let h = ui.fonts_mut(|f| f.row_height(&th.text_font(th.base, crate::Weight::Regular, false).0));
-                        let (r, resp) = ui.allocate_exact_size(egui::vec2(icon_w, h), egui::Sense::hover());
-                        paint_type_icon(ui.painter(), r.center(), (th.base * 0.95).min(h), &ty, th.weak);
-                        resp.on_hover_text(type_name(&ty));
+                        let sense = if ro { egui::Sense::hover() } else { egui::Sense::click() };
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(icon_w, h), sense);
+                        paint_type_icon(ui.painter(), r.center(), (th.base * 0.95).min(h), &ty, if resp.hovered() && !ro { th.strong } else { th.weak });
+                        crate::a11y::label(ui.ctx(), resp.id, &format!("Type de {} : {}", e.key, type_name(&ty)));
+                        let resp = if ro { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
+                        if resp.on_hover_text(format!("{} — cliquer pour changer le type", type_name(&ty))).clicked() {
+                            menu = Some(PropMenu { key: Some(e.key.clone()), pos: r.left_bottom() });
+                        }
                     }
                     // nom (renommage validé à la perte du focus)
                     ui.allocate_ui(egui::vec2(key_w, 0.0), |ui| {
@@ -748,13 +812,81 @@ pub(crate) fn panel(ui: &mut Ui, p: Panel<'_>, source: &str, raw_edit: &mut dyn 
                     }
                 });
                 remember_rect(ui, pid.with("row"), row.response.rect);
+                // clic droit sur la ligne : le menu de la propriété (type, suppression)
+                if secondary && pointer.is_some_and(|q| row.response.rect.contains(q)) {
+                    menu = pointer.map(|pos| PropMenu { key: Some(e.key.clone()), pos });
+                }
             }
             if !ro {
-                add_row(ui, base.with("add"), &host, &parsed, &mut edits, panel_hovered);
+                add_row(ui, base.with("add"), &host, &parsed, &mut edits, panel_hovered, std::mem::take(&mut focus_add));
             }
         });
     remember_rect(ui, panel_id, shown.response.rect);
     let r = shown.response.rect;
+    // clic droit ailleurs dans le panneau : son menu (ajouter une propriété)
+    // (une ligne visée a déjà ouvert le sien à cette position)
+    if secondary
+        && let Some(q) = pointer.filter(|q| r.contains(*q))
+        && !menu.as_ref().is_some_and(|m| m.pos == q)
+    {
+        menu = Some(PropMenu { key: None, pos: q });
+    }
+    if let Some(m) = menu.clone() {
+        let value = m.key.as_ref().and_then(|k| parsed.get(k)).map(|e| e.value.clone());
+        let cur = m.key.as_ref().map(|k| host.type_of(k, value.as_ref().unwrap_or(&Value::Empty)));
+        let mut close = false;
+        let area = egui::Area::new(menu_id).order(egui::Order::Foreground).constrain(true).fixed_pos(m.pos).show(ui.ctx(), |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(170.0);
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    if let (Some(key), Some(cur)) = (&m.key, &cur) {
+                        ui.label(RichText::new("Type").small().color(th.weak));
+                        for ty in CHOOSABLE {
+                            let r = ui.selectable_label(*cur == ty, format!("       {}", type_name(&ty)));
+                            paint_type_icon(ui.painter(), egui::pos2(r.rect.min.x + 12.0, r.rect.center().y), 12.0, &ty, th.text);
+                            if r.clicked() {
+                                if *cur != ty {
+                                    *p.type_change = Some((key.clone(), ty.clone()));
+                                    if let Some(v) = value.as_ref().filter(|v| !matches!(v, Value::Raw(_))) {
+                                        let nv = coerce(v, &ty);
+                                        let nv = if nv == *v && matches!(nv, Value::Empty) { ty.default_value() } else { nv };
+                                        if nv != *v {
+                                            edits.push(FmEdit::Set { key: key.clone(), value: nv });
+                                        }
+                                    }
+                                }
+                                close = true;
+                            }
+                        }
+                        ui.separator();
+                        if ui.selectable_label(false, "       Supprimer la propriété").clicked() {
+                            edits.push(FmEdit::Remove { key: key.clone() });
+                            close = true;
+                        }
+                        ui.separator();
+                    }
+                    if ui.selectable_label(false, "       Ajouter une propriété").clicked() {
+                        *p.open = true;
+                        ui.ctx().memory_mut(|mem| mem.request_focus(base.with("add")));
+                        close = true;
+                    }
+                });
+            });
+        });
+        let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !area.response.rect.contains(q)));
+        let reopened = ui.input(|i| i.pointer.secondary_clicked());
+        if close || ui.input(|i| i.key_pressed(Key::Escape)) || (outside && !reopened) {
+            menu = None;
+        }
+    }
+    ui.data_mut(|d| match &menu {
+        Some(m) => {
+            d.insert_temp(menu_id, m.clone());
+        }
+        None => {
+            d.remove::<PropMenu>(menu_id);
+        }
+    });
     if !grid {
         ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, th.border));
     }
@@ -866,8 +998,19 @@ fn paint_type_icon(p: &egui::Painter, c: egui::Pos2, size: f32, ty: &PropType, c
 }
 
 /// Ligne « ajouter une propriété » : nom + Entrée, ou clic sur une propriété connue.
-fn add_row(ui: &mut Ui, id: Id, host: &std::rc::Rc<dyn PropertyHost>, parsed: &fm::Frontmatter, edits: &mut Vec<FmEdit>, panel_hovered: bool) {
+fn add_row(ui: &mut Ui, id: Id, host: &std::rc::Rc<dyn PropertyHost>, parsed: &fm::Frontmatter, edits: &mut Vec<FmEdit>, panel_hovered: bool, focus: bool) {
     let mut buf: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    // le focus demandé est redemandé quelques frames, jusqu'à ce qu'il tienne (la frame du menu peut le reprendre)
+    let want_id = id.with("want-focus");
+    let mut want: u8 = if focus { 5 } else { ui.data(|d| d.get_temp(want_id)).unwrap_or(0) };
+    if want > 0 && ui.memory(|m| m.has_focus(id)) && !focus {
+        want = 0;
+    }
+    if want > 0 {
+        ui.memory_mut(|m| m.request_focus(id));
+        want -= 1;
+    }
+    ui.data_mut(|d| d.insert_temp(want_id, want));
     // discrète : paraît au survol du panneau (sa place reste réservée, rien ne bouge)
     let visible = panel_hovered || !buf.is_empty() || ui.memory(|m| m.has_focus(id));
     ui.horizontal_wrapped(|ui| {

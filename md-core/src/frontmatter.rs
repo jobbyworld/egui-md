@@ -226,7 +226,15 @@ pub fn is_date(s: &str) -> bool {
 
 /// `AAAA-MM-JJTHH:MM[...]`
 pub fn is_datetime(s: &str) -> bool {
-    s.len() >= 16 && is_date(&s[..10]) && matches!(s.as_bytes()[10], b'T' | b' ') && s.as_bytes()[13] == b':' && s[11..13].bytes().all(|c| c.is_ascii_digit()) && s[14..16].bytes().all(|c| c.is_ascii_digit())
+    // octets, pas de tranches de `str` : « Propriétés (…) » couperait un caractère en deux
+    let b = s.as_bytes();
+    b.len() >= 16
+        && b[..10].is_ascii()
+        && is_date(&s[..10])
+        && matches!(b[10], b'T' | b' ')
+        && b[13] == b':'
+        && b[11..13].iter().all(|c| c.is_ascii_digit())
+        && b[14..16].iter().all(|c| c.is_ascii_digit())
 }
 
 fn plain_value(s: &str) -> Value {
@@ -554,6 +562,14 @@ mod tests {
     use super::*;
 
     const NOTE: &str = "---\n# commentaire\ntitle: \"Mon: titre\"\ntags:\n  - a\n  - b c\nstatus: draft # fait\nrating: 4.5\ndone: false\ndue: 2024-01-31\nwhen: 2024-01-31T10:30\naliases: [x, \"y, z\"]\nempty:\nmeta:\n  k: v\n---\n\nCorps\n";
+
+    #[test]
+    fn accented_text_is_not_a_datetime() {
+        // le 10e octet tombe au milieu de « é » : ne doit pas paniquer
+        assert!(!is_datetime("Propriétés (frontmatter)"));
+        let fm = read("---\ntitre: Propriétés (frontmatter)\n---\n");
+        assert_eq!(fm.get("titre").unwrap().value, Value::Text("Propriétés (frontmatter)".into()));
+    }
 
     #[test]
     fn reads_types() {
